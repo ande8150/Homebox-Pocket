@@ -1,0 +1,6 @@
+{
+  "name": "Homebox Pocket",
+  "description": "Mobile-first voice-controlled PWA client for self-hosted Homebox inventory management.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
