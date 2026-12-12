@@ -2,6 +2,8 @@
 
 A mobile-first, voice-controlled Progressive Web App (PWA) client for self-hosted Homebox inventory management.
 
+Sharing a copy in case it helps anyone.  I'm not committing to updates or customizations, but am building what works for me.  It may help you too.  
+
 > **Explore all capabilities:** See **[FEATURES.md](./FEATURES.md)** for a complete end-user guide to everything Homebox Pocket can do.
 
 ## Getting Started
