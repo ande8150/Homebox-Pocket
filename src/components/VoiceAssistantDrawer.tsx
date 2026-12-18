@@ -18,6 +18,7 @@ import {
   ScanSearch,
   Send,
   ShieldAlert,
+  Tag,
   Trash2,
   Volume2,
   VolumeX,
@@ -116,10 +117,45 @@ const SAMPLE_PROMPTS = [
 ];
 
 function getPendingActionKey(action: PendingVoiceAction): string {
+  const addTagsKey = (action.addTagNames || []).join(',').toLowerCase();
+  const removeTagsKey = (action.removeTagNames || []).join(',').toLowerCase();
   if (action.type === 'create_item') {
-    return `${action.type}:${action.itemName.trim().toLowerCase()}:${action.newLocationId || ''}`;
+    return `${action.type}:${action.itemName.trim().toLowerCase()}:${action.newLocationId || ''}:${addTagsKey}`;
   }
-  return `${action.type}:${action.itemId || action.itemName.trim().toLowerCase()}`;
+  return `${action.type}:${action.itemId || action.itemName.trim().toLowerCase()}:${addTagsKey}:${removeTagsKey}`;
+}
+
+function hasActionTagChanges(action: PendingVoiceAction): boolean {
+  return (
+    (action.addTagNames?.length ?? 0) > 0 ||
+    (action.removeTagNames?.length ?? 0) > 0
+  );
+}
+
+function hasActionLocationChange(action: PendingVoiceAction): boolean {
+  if (action.type === 'move_location') return true;
+  if (action.type !== 'move_or_update_item') return false;
+  return (
+    action.newLocationId !== action.oldLocationId ||
+    (action.newLocationName || '') !== (action.oldLocationName || '')
+  );
+}
+
+function isActionTagOnly(action: PendingVoiceAction): boolean {
+  if (action.type !== 'move_or_update_item') return false;
+  if (!hasActionTagChanges(action)) return false;
+  const locChanged = hasActionLocationChange(action);
+  const qtyChanged =
+    action.newQuantity !== undefined &&
+    action.oldQuantity !== undefined &&
+    action.newQuantity !== action.oldQuantity;
+  const descChanged =
+    action.newDescription !== undefined &&
+    action.newDescription !== action.oldDescription;
+  const notesChanged =
+    action.newNotes !== undefined &&
+    action.newNotes !== action.oldNotes;
+  return !locChanged && !qtyChanged && !descChanged && !notesChanged;
 }
 
 function mergePendingActions(
@@ -980,12 +1016,17 @@ export function VoiceAssistantDrawer({
   const singlePendingAction = pendingActions.length === 1 ? pendingActions[0] : null;
   const isBatchPending = pendingActions.length > 1;
   const hasDeleteAction = pendingActions.some((a) => a.type === 'delete_item');
+  const allTagOnly =
+    hasPendingActions && pendingActions.every((a) => isActionTagOnly(a));
   const allMoveLocation =
     hasPendingActions && pendingActions.every((a) => a.type === 'move_location');
   const allMoves =
     hasPendingActions &&
+    !allTagOnly &&
     pendingActions.every(
-      (a) => a.type === 'move_or_update_item' || a.type === 'move_location'
+      (a) =>
+        a.type === 'move_location' ||
+        (a.type === 'move_or_update_item' && hasActionLocationChange(a))
     );
   const isLiveActive =
     isLiveMode &&
@@ -1376,9 +1417,13 @@ export function VoiceAssistantDrawer({
                         ? 'Confirm Location Move'
                         : singlePendingAction.type === 'delete_item'
                         ? 'Confirm Permanent Delete'
+                        : isActionTagOnly(singlePendingAction)
+                        ? 'Confirm Tag Update'
                         : 'Confirm Inventory Update'
                       : hasDeleteAction
                       ? `Confirm ${pendingActions.length} Changes`
+                      : allTagOnly
+                      ? `Confirm ${pendingActions.length} Tag Updates`
                       : allMoveLocation
                       ? `Confirm ${pendingActions.length} Location Moves`
                       : allMoves
@@ -1405,7 +1450,10 @@ export function VoiceAssistantDrawer({
                 <div className="rounded-xl bg-[#0B0D10]/80 border border-white/[0.08] p-3.5 space-y-2.5 text-sm">
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs text-[#8E96A4]">
-                      {singlePendingAction.type === 'move_location' ? 'Location' : 'Item'}
+                      {singlePendingAction.type === 'move_location' ||
+                      singlePendingAction.isLocation
+                        ? 'Location'
+                        : 'Item'}
                     </span>
                     <span className="font-semibold text-[#F3F5F8] text-right">
                       {singlePendingAction.itemName}
@@ -1423,43 +1471,56 @@ export function VoiceAssistantDrawer({
                   )}
 
                   {(singlePendingAction.type === 'move_location' ||
-                    singlePendingAction.type === 'move_or_update_item') && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-xs text-[#8E96A4]">
-                        {singlePendingAction.type === 'move_location'
-                          ? 'Parent Location'
-                          : 'Location'}
-                      </span>
-                      <div className="flex items-center gap-1.5 text-right flex-wrap justify-end">
-                        <span className="text-[#9AA2B1]">
-                          {singlePendingAction.oldLocationName ||
-                            (singlePendingAction.type === 'move_location'
-                              ? 'Top Level (No Parent)'
-                              : 'Unassigned')}
+                    singlePendingAction.type === 'move_or_update_item') &&
+                    (hasActionLocationChange(singlePendingAction) ? (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-xs text-[#8E96A4]">
+                          {singlePendingAction.type === 'move_location' ||
+                          singlePendingAction.isLocation
+                            ? 'Parent Location'
+                            : 'Location'}
                         </span>
-                        <ArrowRight
-                          size={14}
-                          className={
-                            singlePendingAction.type === 'move_location'
-                              ? 'text-sky-400 shrink-0'
-                              : 'text-amber-400 shrink-0'
-                          }
-                        />
-                        <span
-                          className={`font-semibold ${
-                            singlePendingAction.type === 'move_location'
-                              ? 'text-sky-300'
-                              : 'text-amber-300'
-                          }`}
-                        >
-                          {singlePendingAction.newLocationName ||
-                            (singlePendingAction.type === 'move_location'
-                              ? 'Top Level (No Parent)'
-                              : 'Unassigned')}
+                        <div className="flex items-center gap-1.5 text-right flex-wrap justify-end">
+                          <span className="text-[#9AA2B1]">
+                            {singlePendingAction.oldLocationName ||
+                              (singlePendingAction.type === 'move_location' ||
+                              singlePendingAction.isLocation
+                                ? 'Top Level (No Parent)'
+                                : 'Unassigned')}
+                          </span>
+                          <ArrowRight
+                            size={14}
+                            className={
+                              singlePendingAction.type === 'move_location'
+                                ? 'text-sky-400 shrink-0'
+                                : 'text-amber-400 shrink-0'
+                            }
+                          />
+                          <span
+                            className={`font-semibold ${
+                              singlePendingAction.type === 'move_location'
+                                ? 'text-sky-300'
+                                : 'text-amber-300'
+                            }`}
+                          >
+                            {singlePendingAction.newLocationName ||
+                              (singlePendingAction.type === 'move_location' ||
+                              singlePendingAction.isLocation
+                                ? 'Top Level (No Parent)'
+                                : 'Unassigned')}
+                          </span>
+                        </div>
+                      </div>
+                    ) : singlePendingAction.oldLocationName ? (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-xs text-[#8E96A4]">
+                          {singlePendingAction.isLocation ? 'Parent Location' : 'Location'}
+                        </span>
+                        <span className="text-[#CBD2DF] text-right">
+                          {singlePendingAction.oldLocationName}
                         </span>
                       </div>
-                    </div>
-                  )}
+                    ) : null)}
 
                   {singlePendingAction.type === 'delete_item' && (
                     <div className="flex items-center justify-between gap-3">
@@ -1481,19 +1542,18 @@ export function VoiceAssistantDrawer({
                   )}
 
                   {singlePendingAction.type === 'move_or_update_item' &&
-                    (singlePendingAction.oldQuantity !== undefined ||
-                      singlePendingAction.newQuantity !== undefined) && (
+                    singlePendingAction.newQuantity !== undefined &&
+                    singlePendingAction.oldQuantity !== undefined &&
+                    singlePendingAction.newQuantity !== singlePendingAction.oldQuantity && (
                       <div className="flex items-center justify-between gap-3">
                         <span className="text-xs text-[#8E96A4]">Quantity</span>
                         <div className="flex items-center gap-1.5 font-mono tabular-nums">
                           <span className="text-[#9AA2B1]">
-                            {singlePendingAction.oldQuantity ?? 1}
+                            {singlePendingAction.oldQuantity}
                           </span>
                           <ArrowRight size={14} className="text-amber-400 shrink-0" />
                           <span className="font-semibold text-amber-300">
-                            {singlePendingAction.newQuantity ??
-                              singlePendingAction.oldQuantity ??
-                              1}
+                            {singlePendingAction.newQuantity}
                           </span>
                         </div>
                       </div>
@@ -1506,6 +1566,60 @@ export function VoiceAssistantDrawer({
                         <span className="font-mono tabular-nums text-[#CBD2DF]">
                           {singlePendingAction.oldQuantity}
                         </span>
+                      </div>
+                    )}
+
+                  {/* Tag Additions */}
+                  {singlePendingAction.addTagNames &&
+                    singlePendingAction.addTagNames.length > 0 && (
+                      <div className="flex items-start justify-between gap-3 pt-2 border-t border-white/[0.06]">
+                        <span className="text-xs text-[#8E96A4] inline-flex items-center gap-1.5 shrink-0 pt-0.5">
+                          <Tag size={12} className="text-emerald-400" />
+                          Add Tags
+                        </span>
+                        <div className="flex flex-wrap justify-end gap-x-2.5 gap-y-1 text-right">
+                          {singlePendingAction.addTagNames.map((tagName) => {
+                            const isNewTag = (
+                              singlePendingAction.createTagNames || []
+                            ).some(
+                              (n) => n.toLowerCase() === tagName.toLowerCase()
+                            );
+                            return (
+                              <span
+                                key={`add-${tagName}`}
+                                className="text-xs font-semibold text-emerald-300"
+                              >
+                                + {tagName}
+                                {isNewTag && (
+                                  <span className="text-[11px] font-normal text-amber-300 ml-1">
+                                    (new)
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                  {/* Tag Removals */}
+                  {singlePendingAction.removeTagNames &&
+                    singlePendingAction.removeTagNames.length > 0 && (
+                      <div className="flex items-start justify-between gap-3 pt-2 border-t border-white/[0.06]">
+                        <span className="text-xs text-[#8E96A4] inline-flex items-center gap-1.5 shrink-0 pt-0.5">
+                          <Tag size={12} className="text-rose-400" />
+                          Remove Tags
+                        </span>
+                        <div className="flex flex-wrap justify-end gap-x-2.5 gap-y-1 text-right">
+                          {singlePendingAction.removeTagNames.map((tagName) => (
+                            <span
+                              key={`rem-${tagName}`}
+                              className="text-xs font-semibold text-rose-300"
+                            >
+                              − {tagName}
+                            </span>
+                          ))}
+                        </div>
                       </div>
                     )}
 
@@ -1538,9 +1652,16 @@ export function VoiceAssistantDrawer({
               {isBatchPending && (
                 <div className="max-h-[38vh] overflow-y-auto space-y-2 pr-0.5">
                   {pendingActions.map((action) => {
-                    const isLoc = action.type === 'move_location';
+                    const isLoc =
+                      action.type === 'move_location' || Boolean(action.isLocation);
                     const isDel = action.type === 'delete_item';
                     const isCreate = action.type === 'create_item';
+                    const locChanged = hasActionLocationChange(action);
+                    const qtyChanged =
+                      action.type === 'move_or_update_item' &&
+                      action.newQuantity !== undefined &&
+                      action.oldQuantity !== undefined &&
+                      action.newQuantity !== action.oldQuantity;
                     return (
                       <div
                         key={action.id}
@@ -1583,37 +1704,41 @@ export function VoiceAssistantDrawer({
                         </div>
 
                         {(action.type === 'move_or_update_item' ||
-                          action.type === 'move_location') && (
-                          <div className="flex items-center gap-1.5 text-xs flex-wrap">
-                            <span className="text-[#9AA2B1]">
-                              {action.oldLocationName ||
-                                (isLoc ? 'Top Level (No Parent)' : 'Unassigned')}
-                            </span>
-                            <ArrowRight
-                              size={12}
-                              className={
-                                isLoc
-                                  ? 'text-sky-400 shrink-0'
-                                  : 'text-amber-400 shrink-0'
-                              }
-                            />
-                            <span
-                              className={`font-semibold ${
-                                isLoc ? 'text-sky-300' : 'text-amber-300'
-                              }`}
-                            >
-                              {action.newLocationName ||
-                                (isLoc ? 'Top Level (No Parent)' : 'Unassigned')}
-                            </span>
-                            {action.type === 'move_or_update_item' &&
-                              action.newQuantity !== undefined &&
-                              action.newQuantity !== action.oldQuantity && (
-                                <span className="text-[#9AA2B1] font-mono tabular-nums ml-1">
-                                  · Qty {action.oldQuantity ?? 1} → {action.newQuantity}
+                          action.type === 'move_location') &&
+                          (locChanged || qtyChanged) && (
+                            <div className="flex items-center gap-1.5 text-xs flex-wrap">
+                              {locChanged && (
+                                <>
+                                  <span className="text-[#9AA2B1]">
+                                    {action.oldLocationName ||
+                                      (isLoc ? 'Top Level (No Parent)' : 'Unassigned')}
+                                  </span>
+                                  <ArrowRight
+                                    size={12}
+                                    className={
+                                      isLoc
+                                        ? 'text-sky-400 shrink-0'
+                                        : 'text-amber-400 shrink-0'
+                                    }
+                                  />
+                                  <span
+                                    className={`font-semibold ${
+                                      isLoc ? 'text-sky-300' : 'text-amber-300'
+                                    }`}
+                                  >
+                                    {action.newLocationName ||
+                                      (isLoc ? 'Top Level (No Parent)' : 'Unassigned')}
+                                  </span>
+                                </>
+                              )}
+                              {qtyChanged && (
+                                <span className="text-[#9AA2B1] font-mono tabular-nums">
+                                  {locChanged ? '· ' : ''}Qty {action.oldQuantity} →{' '}
+                                  {action.newQuantity}
                                 </span>
                               )}
-                          </div>
-                        )}
+                            </div>
+                          )}
 
                         {action.type === 'create_item' && (
                           <div className="text-xs text-[#9AA2B1]">
@@ -1625,6 +1750,34 @@ export function VoiceAssistantDrawer({
                             <span className="font-mono tabular-nums">
                               Qty {action.newQuantity ?? 1}
                             </span>
+                          </div>
+                        )}
+
+                        {hasActionTagChanges(action) && (
+                          <div className="flex items-center gap-x-2.5 gap-y-1 text-xs flex-wrap">
+                            {action.addTagNames && action.addTagNames.length > 0 && (
+                              <span className="text-emerald-300 font-medium inline-flex items-center gap-1 flex-wrap">
+                                <Tag size={11} className="shrink-0" />
+                                {action.addTagNames
+                                  .map((t) => {
+                                    const isNewTag = (
+                                      action.createTagNames || []
+                                    ).some(
+                                      (n) => n.toLowerCase() === t.toLowerCase()
+                                    );
+                                    return isNewTag ? `+ ${t} (new)` : `+ ${t}`;
+                                  })
+                                  .join(', ')}
+                              </span>
+                            )}
+                            {action.removeTagNames &&
+                              action.removeTagNames.length > 0 && (
+                                <span className="text-rose-300 font-medium">
+                                  {action.removeTagNames
+                                    .map((t) => `− ${t}`)
+                                    .join(', ')}
+                                </span>
+                              )}
                           </div>
                         )}
 

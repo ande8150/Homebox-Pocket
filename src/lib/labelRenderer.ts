@@ -81,18 +81,27 @@ export function computeLabelCanvasMetrics(
   };
 }
 
+interface WrappedTextResult {
+  lines: string[];
+  truncated: boolean;
+  visibleChars: number;
+}
+
 function wrapTextLines(
   ctx: CanvasRenderingContext2D,
   text: string,
   maxWidth: number,
   maxLines: number
-): string[] {
+): WrappedTextResult {
   const cleaned = text.replace(/\s+/g, ' ').trim();
-  if (!cleaned || maxWidth <= 10 || maxLines <= 0) return [];
+  if (!cleaned || maxWidth <= 10 || maxLines <= 0) {
+    return { lines: [], truncated: Boolean(cleaned), visibleChars: 0 };
+  }
 
   const words = cleaned.split(' ');
   const lines: string[] = [];
   let current = '';
+  let truncated = false;
 
   const pushWord = (word: string) => {
     const candidate = current ? `${current} ${word}` : word;
@@ -104,19 +113,26 @@ function wrapTextLines(
     if (current) {
       lines.push(current);
       current = '';
-      if (lines.length >= maxLines) return;
+      if (lines.length >= maxLines) {
+        truncated = true;
+        return;
+      }
     }
 
     // If a single word is wider than maxWidth, slice it cleanly
     if (ctx.measureText(word).width > maxWidth) {
       let chunk = '';
-      for (const ch of word) {
+      for (let idx = 0; idx < word.length; idx++) {
+        const ch = word[idx];
         if (ctx.measureText(chunk + ch).width <= maxWidth) {
           chunk += ch;
         } else {
           if (chunk) {
             lines.push(chunk);
-            if (lines.length >= maxLines) return;
+            if (lines.length >= maxLines) {
+              truncated = true;
+              return;
+            }
           }
           chunk = ch;
         }
@@ -127,18 +143,25 @@ function wrapTextLines(
     }
   };
 
-  for (const word of words) {
-    if (lines.length >= maxLines) break;
-    pushWord(word);
+  for (let i = 0; i < words.length; i++) {
+    if (lines.length >= maxLines) {
+      truncated = true;
+      break;
+    }
+    pushWord(words[i]);
+    if (truncated) break;
   }
 
-  if (current && lines.length < maxLines) {
-    lines.push(current);
+  if (current) {
+    if (lines.length < maxLines) {
+      lines.push(current);
+    } else {
+      truncated = true;
+    }
   }
 
   // Ellipsize last line if text was truncated
-  const joined = lines.join(' ');
-  if (joined.length < cleaned.length && lines.length > 0) {
+  if (truncated && lines.length > 0) {
     let last = lines[lines.length - 1];
     while (last.length > 1 && ctx.measureText(`${last}…`).width > maxWidth) {
       last = last.slice(0, -1).trimEnd();
@@ -146,7 +169,9 @@ function wrapTextLines(
     lines[lines.length - 1] = `${last}…`;
   }
 
-  return lines.slice(0, maxLines);
+  const finalLines = lines.slice(0, maxLines);
+  const visibleChars = finalLines.join(' ').replace(/…$/, '').length;
+  return { lines: finalLines, truncated, visibleChars };
 }
 
 /**
@@ -316,32 +341,36 @@ export function renderLabelToCanvas(
     const monoFont = '"JetBrains Mono", "Consolas", "Courier New", monospace';
 
     const tryLayout = (multiplier: number) => {
-      const rendered: Array<{
+      interface RenderedBlock {
         font: string;
         lines: string[];
         lineHeight: number;
         gapAfter: number;
         isRuleAbove?: boolean;
-      }> = [];
+      }
 
-      let totalHeight = 0;
       const isCompact = textRect.h < 105 * scale;
+      const renderedByIndex: Array<RenderedBlock | null> = new Array(blocks.length).fill(null);
+
+      // 1. Measure secondary blocks (asset ID, location, custom text) first so we know
+      //    exactly how much vertical space remains for the primary item/location name.
+      let secondaryHeight = 0;
+      let nameIndex = -1;
 
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i];
+        if (b.kind === 'name') {
+          nameIndex = i;
+          continue;
+        }
+
         let fontSize: number;
         let weight: string;
         let family: string;
         let maxLines: number;
         let gapAfter: number;
 
-        if (b.kind === 'name') {
-          fontSize = Math.max(13, Math.round(28 * baseScale * multiplier));
-          weight = '700';
-          family = sansFont;
-          maxLines = blocks.length === 1 ? 3 : isCompact ? 1 : 2;
-          gapAfter = Math.max(4, Math.round(8 * baseScale * multiplier));
-        } else if (b.kind === 'asset') {
+        if (b.kind === 'asset') {
           fontSize = Math.max(11, Math.round(20 * baseScale * multiplier));
           weight = '700';
           family = monoFont;
@@ -363,32 +392,112 @@ export function renderLabelToCanvas(
 
         const font = `${weight} ${fontSize}px ${family}`;
         ctx.font = font;
-        const lines = wrapTextLines(ctx, b.text, textRect.w, maxLines);
+        const wrapped = wrapTextLines(ctx, b.text, textRect.w, maxLines);
         const lineHeight = Math.round(fontSize * 1.18);
         const isLast = i === blocks.length - 1;
         const blockGap = isLast ? 0 : gapAfter;
         const isRuleAbove = b.kind === 'custom' && i > 0 && !isCompact;
 
-        if (lines.length > 0) {
-          totalHeight += lines.length * lineHeight + blockGap + (isRuleAbove ? 7 : 0);
-          rendered.push({
+        if (wrapped.lines.length > 0) {
+          secondaryHeight +=
+            wrapped.lines.length * lineHeight + blockGap + (isRuleAbove ? 7 : 0);
+          renderedByIndex[i] = {
             font,
-            lines,
+            lines: wrapped.lines,
             lineHeight,
             gapAfter: blockGap,
             isRuleAbove,
-          });
+          };
         }
       }
 
-      return { rendered, totalHeight };
+      // 2. Give the item/location name as many lines as actually fit in the remaining height
+      //    rather than capping prematurely at 2 lines when there is open room on the label.
+      let nameHeight = 0;
+      let nameTruncated = false;
+      let nameVisibleChars = 0;
+
+      if (nameIndex >= 0) {
+        const b = blocks[nameIndex];
+        const fontSize = Math.max(13, Math.round(28 * baseScale * multiplier));
+        const font = `700 ${fontSize}px ${sansFont}`;
+        const lineHeight = Math.round(fontSize * 1.15);
+        const isLast = nameIndex === blocks.length - 1;
+        const blockGap = isLast
+          ? 0
+          : Math.max(4, Math.round(8 * baseScale * multiplier));
+
+        const remainingHeight = Math.max(
+          lineHeight,
+          textRect.h - secondaryHeight - blockGap
+        );
+        const maxLines = Math.max(1, Math.floor(remainingHeight / lineHeight));
+
+        ctx.font = font;
+        const wrapped = wrapTextLines(ctx, b.text, textRect.w, maxLines);
+        nameTruncated = wrapped.truncated;
+        nameVisibleChars = wrapped.visibleChars;
+
+        if (wrapped.lines.length > 0) {
+          nameHeight = wrapped.lines.length * lineHeight + blockGap;
+          renderedByIndex[nameIndex] = {
+            font,
+            lines: wrapped.lines,
+            lineHeight,
+            gapAfter: blockGap,
+          };
+        }
+      }
+
+      const rendered = renderedByIndex.filter((item): item is RenderedBlock => item !== null);
+      return {
+        rendered,
+        totalHeight: secondaryHeight + nameHeight,
+        nameTruncated,
+        nameVisibleChars,
+      };
     };
 
-    // Shrink gracefully if total text height exceeds the text box
+    // Prefer full size when everything fits cleanly; step down if the label overflows
+    // vertically OR if a slightly smaller, still-crisp font prevents cutting off the name.
+    const readableTruncateFloor = baseScale >= 0.95 ? 0.64 : 0.7;
     let chosen = tryLayout(1.0);
-    for (const mult of [0.92, 0.84, 0.76, 0.68, 0.6]) {
-      if (chosen.totalHeight <= textRect.h) break;
-      chosen = tryLayout(mult);
+
+    if (chosen.totalHeight > textRect.h || chosen.nameTruncated) {
+      let bestFitting = chosen.totalHeight <= textRect.h ? chosen : null;
+
+      for (const mult of [0.92, 0.84, 0.76, 0.7, 0.64, 0.58]) {
+        // Once we already have a layout that fits vertically, stop shrinking past
+        // the crisp readability floor even if an exceptionally long name still truncates.
+        if (bestFitting && mult < readableTruncateFloor) {
+          break;
+        }
+
+        const cand = tryLayout(mult);
+        if (cand.totalHeight <= textRect.h) {
+          if (!bestFitting) {
+            bestFitting = cand;
+          } else if (!cand.nameTruncated && bestFitting.nameTruncated) {
+            bestFitting = cand;
+          } else if (
+            cand.nameTruncated &&
+            bestFitting.nameTruncated &&
+            cand.nameVisibleChars > bestFitting.nameVisibleChars
+          ) {
+            bestFitting = cand;
+          }
+
+          if (!bestFitting.nameTruncated) {
+            break;
+          }
+        } else if (!bestFitting) {
+          chosen = cand;
+        }
+      }
+
+      if (bestFitting) {
+        chosen = bestFitting;
+      }
     }
 
     let cursorY =

@@ -930,6 +930,10 @@ async function enrichLocationsAndTree(
 
     const out: Record<string, unknown> = {
       ...node,
+      assetId:
+        (typeof node.assetId === 'string' && node.assetId) ||
+        (typeof flatMatch?.assetId === 'string' && flatMatch.assetId) ||
+        '',
       description: node.description ?? flatMatch?.description ?? '',
       entityType: resolvedType ?? node.entityType ?? flatMatch?.entityType,
       entityTypeId: resolvedType?.id || node.entityTypeId || flatMatch?.entityTypeId,
@@ -964,6 +968,7 @@ async function enrichLocationsAndTree(
     const newNode: Record<string, unknown> = {
       id,
       name: String(ent.name || resolvedType?.name || 'Location'),
+      assetId: typeof ent.assetId === 'string' ? ent.assetId : '',
       description: ent.description ? String(ent.description) : '',
       type: resolvedType?.name || (typeof ent.type === 'string' ? ent.type : 'Location'),
       entityType: resolvedType,
@@ -1225,6 +1230,7 @@ function flattenLocationTreeToSimple(
     const id = raw?.id ? String(raw.id) : '';
     const name = raw?.name ? String(raw.name).trim() : '';
     if (!id || !name) continue;
+    const assetId = raw.assetId ? String(raw.assetId).trim() : undefined;
     const description = raw.description ? String(raw.description) : undefined;
     const trail = [...ancestors, name];
     const existing = out.get(id);
@@ -1232,6 +1238,7 @@ function flattenLocationTreeToSimple(
       out.set(id, {
         id,
         name,
+        assetId: assetId || existing?.assetId,
         description,
         parentId: ancestorIds.length > 0 ? ancestorIds[ancestorIds.length - 1] : undefined,
         ancestorIds: [...ancestorIds],
@@ -1281,11 +1288,172 @@ async function fetchHomeboxLocations(
     return {
       id: String(l.id || ''),
       name,
+      assetId: l.assetId ? String(l.assetId).trim() : undefined,
       description: l.description ? String(l.description) : undefined,
       parentLocations: [],
       fullPath: name,
     };
   });
+}
+
+interface SimpleTag {
+  id: string;
+  name: string;
+  description?: string;
+  parentTag?: string;
+  fullPath?: string;
+}
+
+function flattenTagTreeToSimple(
+  nodes: Array<Record<string, unknown>>,
+  ancestors: string[] = [],
+  out: Map<string, SimpleTag> = new Map()
+): SimpleTag[] {
+  for (const raw of nodes) {
+    const id = raw?.id ? String(raw.id) : '';
+    const name = raw?.name ? String(raw.name).trim() : '';
+    if (!id || !name) continue;
+    const description = raw.description ? String(raw.description) : undefined;
+    const trail = [...ancestors, name];
+    const existing = out.get(id);
+    if (!existing || trail.length > (existing.fullPath?.split(' > ').length ?? 0)) {
+      out.set(id, {
+        id,
+        name,
+        description,
+        parentTag: ancestors.length > 0 ? ancestors[ancestors.length - 1] : undefined,
+        fullPath: trail.join(' > '),
+      });
+    }
+    const children = Array.isArray(raw.children)
+      ? (raw.children as Array<Record<string, unknown>>)
+      : [];
+    if (children.length > 0) {
+      flattenTagTreeToSimple(children, trail, out);
+    }
+  }
+  return Array.from(out.values());
+}
+
+async function fetchHomeboxTags(
+  baseUrl: string,
+  token: string,
+  mode: HomeboxApiMode
+): Promise<SimpleTag[]> {
+  if (mode === 'entities') {
+    try {
+      const treeRes = await homeboxJsonFetch(baseUrl, token, 'tags/tree');
+      if (treeRes.ok) {
+        const rawTree = unwrapArrayResponse(treeRes.data);
+        const flattened = flattenTagTreeToSimple(rawTree);
+        if (flattened.length > 0) return flattened;
+      }
+    } catch {
+      // Fall back to flat tags list
+    }
+  }
+
+  const tagPath = mode === 'entities' ? 'tags' : 'labels';
+  try {
+    const res = await homeboxJsonFetch(baseUrl, token, tagPath);
+    if (!res.ok) return [];
+    const list = unwrapArrayResponse(res.data);
+    return flattenTagTreeToSimple(list);
+  } catch {
+    return [];
+  }
+}
+
+function matchTagByNameOrId(tags: SimpleTag[], input?: string): SimpleTag | null {
+  if (!input || !input.trim()) return null;
+  const query = input.trim().toLowerCase();
+
+  const byId = tags.find((t) => t.id.toLowerCase() === query);
+  if (byId) return byId;
+
+  const exact = tags.find((t) => t.name.trim().toLowerCase() === query);
+  if (exact) return exact;
+
+  const exactPath = tags.find(
+    (t) => t.fullPath && t.fullPath.trim().toLowerCase() === query
+  );
+  if (exactPath) return exactPath;
+
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const qNorm = norm(query);
+  if (!qNorm) return null;
+
+  const normExact = tags.find((t) => norm(t.name) === qNorm);
+  if (normExact) return normExact;
+
+  const normPathExact = tags.find((t) => t.fullPath && norm(t.fullPath) === qNorm);
+  if (normPathExact) return normPathExact;
+
+  // Partial matches: prefer shortest name containing the query
+  const partialMatches = tags.filter((t) => {
+    const tNorm = norm(t.name);
+    return tNorm.includes(qNorm) || (qNorm.length >= 3 && qNorm.includes(tNorm));
+  });
+  if (partialMatches.length > 0) {
+    partialMatches.sort((a, b) => a.name.length - b.name.length);
+    return partialMatches[0];
+  }
+
+  return null;
+}
+
+function parseTagInputList(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw
+      .flatMap((v) => String(v || '').split(','))
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+async function ensureTagsExistInHomebox(
+  baseUrl: string,
+  token: string,
+  mode: HomeboxApiMode,
+  createTagNames: string[]
+): Promise<string[]> {
+  const cleaned = Array.from(
+    new Set(createTagNames.map((n) => String(n || '').trim()).filter(Boolean))
+  );
+  if (cleaned.length === 0) return [];
+
+  const liveTags = await fetchHomeboxTags(baseUrl, token, mode);
+  const createdIds: string[] = [];
+  const tagResource = mode === 'entities' ? 'tags' : 'labels';
+
+  for (const name of cleaned) {
+    const existing = matchTagByNameOrId(liveTags, name);
+    if (existing) {
+      createdIds.push(existing.id);
+      continue;
+    }
+
+    const createRes = await homeboxJsonFetch(baseUrl, token, tagResource, {
+      method: 'POST',
+      body: { name, description: '' },
+    });
+    if (createRes.ok && createRes.data && typeof createRes.data === 'object') {
+      const id = String((createRes.data as { id?: unknown }).id || '').trim();
+      if (id) {
+        createdIds.push(id);
+        liveTags.push({ id, name, fullPath: name });
+      }
+    }
+  }
+
+  return createdIds;
 }
 
 async function ensureLocationsWithHierarchy(
@@ -1690,6 +1858,7 @@ async function fetchCandidateItemPhotoBase64(
 interface SimpleLocation {
   id: string;
   name: string;
+  assetId?: string;
   description?: string;
   parentId?: string;
   ancestorIds?: string[];
@@ -1728,6 +1897,29 @@ function resolveLocationHierarchy(
   };
 }
 
+function canonicalNumberKey(raw: string): string {
+  const digits = raw.replace(/\D+/g, '');
+  if (!digits) return '';
+  return digits.replace(/^0+(?=\d)/, '');
+}
+
+function extractNumericKeysFromText(text: string): string[] {
+  const keys = new Set<string>();
+  // Match formatted Homebox asset IDs like 000-037 or 001-204 as a single number key
+  const assetMatches = text.match(/\b\d+(?:-\d+)+\b/g) || [];
+  for (const m of assetMatches) {
+    const k = canonicalNumberKey(m);
+    if (k) keys.add(k);
+  }
+  // Also match standalone numbers like "Tote 4" or "037"
+  const numMatches = text.match(/\b\d+\b/g) || [];
+  for (const m of numMatches) {
+    const k = canonicalNumberKey(m);
+    if (k) keys.add(k);
+  }
+  return Array.from(keys);
+}
+
 function matchLocationByNameOrId(
   locations: SimpleLocation[],
   input?: string
@@ -1737,6 +1929,13 @@ function matchLocationByNameOrId(
 
   const byId = locations.find((l) => l.id.toLowerCase() === query);
   if (byId) return byId;
+
+  // Direct assetId match (e.g. "000-037" or "#000-037")
+  const queryAssetNorm = query.replace(/^#/, '').replace(/-+/g, '-').trim();
+  const byExactAsset = locations.find(
+    (l) => l.assetId && l.assetId.trim().toLowerCase().replace(/-+/g, '-') === queryAssetNorm
+  );
+  if (byExactAsset) return byExactAsset;
 
   const exact = locations.find((l) => l.name.trim().toLowerCase() === query);
   if (exact) return exact;
@@ -1748,11 +1947,47 @@ function matchLocationByNameOrId(
 
   const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const qNorm = norm(query);
+  if (!qNorm) return null;
+
   const normExact = locations.find((l) => norm(l.name) === qNorm);
   if (normExact) return normExact;
 
   const normPathExact = locations.find((l) => l.fullPath && norm(l.fullPath) === qNorm);
   if (normPathExact) return normPathExact;
+
+  // Numeric tote/container matching (e.g., "37", "037", "000-037", "tote 37", "tote #037", "tote number 37")
+  const containerNumMatch = query.match(
+    /^(?:(tote|bin|box|crate|tub|container|shelf|rack|locker|location)\s*)?(?:number|num|no\.?|id|#)?\s*#?(\d+(?:-\d+)*)$/i
+  );
+  if (containerNumMatch) {
+    const containerWord = (containerNumMatch[1] || '').toLowerCase();
+    const targetNumKey = canonicalNumberKey(containerNumMatch[2]);
+    if (targetNumKey) {
+      const numericMatches = locations.filter((l) => {
+        if (l.assetId && canonicalNumberKey(l.assetId) === targetNumKey) {
+          return true;
+        }
+        const nameKeys = extractNumericKeysFromText(l.name);
+        return nameKeys.includes(targetNumKey);
+      });
+      if (numericMatches.length === 1) {
+        return numericMatches[0];
+      }
+      if (numericMatches.length > 1) {
+        if (containerWord) {
+          const withKeyword = numericMatches.find((l) =>
+            l.name.toLowerCase().includes(containerWord)
+          );
+          if (withKeyword) return withKeyword;
+        }
+        const withAssetMatch = numericMatches.find(
+          (l) => l.assetId && canonicalNumberKey(l.assetId) === targetNumKey
+        );
+        if (withAssetMatch) return withAssetMatch;
+        return numericMatches[0];
+      }
+    }
+  }
 
   const partial = locations.find(
     (l) => norm(l.name).includes(qNorm) || qNorm.includes(norm(l.name))
@@ -1864,7 +2099,7 @@ const VOICE_TOOLS: FunctionDeclaration[] = [
   {
     name: 'create_item',
     description:
-      'Propose creating a new inventory item in Homebox. Always requires user confirmation before execution.',
+      'Propose creating a new inventory item in Homebox (with optional location, quantity, description, and Homebox tags). Always requires user confirmation before execution.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -1878,27 +2113,65 @@ const VOICE_TOOLS: FunctionDeclaration[] = [
         },
         location_name: {
           type: Type.STRING,
-          description: 'Target location or tote name where the item will be stored.',
+          description: 'Target location or tote name/number where the item will be stored.',
         },
         description: {
           type: Type.STRING,
           description: 'Optional short description of the item.',
+        },
+        tags: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description:
+            'Optional Homebox tag names or UUIDs to apply to the new item (prefer exact names from Valid Homebox Tags).',
         },
       },
       required: ['name'],
     },
   },
   {
+    name: 'update_tags',
+    description:
+      'Propose adding and/or removing Homebox tags on one or more inventory items, on one or more locations/totes/containers directly, or on ALL items inside a specific tote/location. Tagging items and totes is fully supported—NEVER put tags in notes or description. You may pass tote/location numbers (e.g., "37", "037", "000-037", "Tote 37"), location names, item names, or UUIDs directly.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        targets: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description:
+            'One or more item UUIDs/names and/or tote/location numbers, names, or UUIDs to add or remove tags on directly (e.g., ["Tote 37"], ["000-037"], or ["<item-uuid>"]).',
+        },
+        location_contents_of: {
+          type: Type.STRING,
+          description:
+            'Optional tote/location number, name, or UUID ONLY when the user wants to tag ALL items currently stored inside that tote/location (e.g., "tag everything in Tote 37").',
+        },
+        add_tags: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description:
+            'Homebox tag names or UUIDs to add (strongly prefer exact names from the Valid Homebox Tags catalog).',
+        },
+        remove_tags: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Homebox tag names or UUIDs to remove.',
+        },
+      },
+    },
+  },
+  {
     name: 'move_location',
     description:
-      'Propose moving an existing Homebox location, room, shelf, container, or tote to a different parent location, or to top level (no parent). Moving locations and totes is fully supported and allowed. Match location names or UUIDs directly from the Valid Homebox Locations / Totes catalog—do NOT call search_inventory first.',
+      'Propose moving an existing Homebox location, room, shelf, container, or tote to a different parent location, or to top level (no parent). Moving locations and totes is fully supported and allowed. Match location names, numbers, or UUIDs directly from the Valid Homebox Locations / Totes catalog—do NOT call search_inventory first.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         location_name_or_id: {
           type: Type.STRING,
           description:
-            'The name, full path, or UUID of the location, tote, shelf, or container to move.',
+            'The name, tote/asset number (e.g., "37" or "000-037"), full path, or UUID of the location, tote, shelf, or container to move.',
         },
         new_parent_location_name: {
           type: Type.STRING,
@@ -1917,13 +2190,14 @@ const VOICE_TOOLS: FunctionDeclaration[] = [
   {
     name: 'move_or_update_item',
     description:
-      'Propose moving an existing inventory item to a new location/tote (or top level / unassigned) or updating its quantity, description, or notes. For moving a location, tote, shelf, or container, prefer move_location. For items, look up item_id via search_inventory first if you do not have it.',
+      'Propose moving an existing inventory item (or updating an item or tote/location) including its location, quantity, description, notes, and/or adding or removing Homebox tags. NEVER put tags into new_notes or new_description—use add_tags / remove_tags (or the update_tags tool).',
     parameters: {
       type: Type.OBJECT,
       properties: {
         item_id: {
           type: Type.STRING,
-          description: 'The exact UUID of the Homebox item to update.',
+          description:
+            'The exact UUID of the Homebox item (or tote/location UUID, name, or number such as "000-037" / "Tote 37") to update.',
         },
         new_location_name: {
           type: Type.STRING,
@@ -1940,7 +2214,20 @@ const VOICE_TOOLS: FunctionDeclaration[] = [
         },
         new_notes: {
           type: Type.STRING,
-          description: 'Optional updated notes.',
+          description:
+            'Optional updated notes (NEVER put Homebox tags here; use add_tags / remove_tags instead).',
+        },
+        add_tags: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description:
+            'Optional Homebox tag names or UUIDs to add to this item or tote/location.',
+        },
+        remove_tags: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description:
+            'Optional Homebox tag names or UUIDs to remove from this item or tote/location.',
         },
       },
       required: ['item_id'],
@@ -2046,8 +2333,10 @@ async function executeVoiceToolCall(params: {
   token: string;
   mode: HomeboxApiMode;
   locations: SimpleLocation[];
+  tags?: SimpleTag[];
 }): Promise<VoiceToolExecutionResult> {
   const { callName, args, baseUrl, token, mode, locations } = params;
+  const tagsCatalog = Array.isArray(params.tags) ? params.tags : [];
 
   if (callName === 'create_item') {
     const name = String(args.name || '').trim() || 'Untitled Item';
@@ -2056,8 +2345,38 @@ async function executeVoiceToolCall(params: {
         ? Math.round(args.quantity)
         : 1;
     const requestedLocName = args.location_name ? String(args.location_name) : '';
-    const matchedLoc = matchLocationByNameOrId(locations, requestedLocName);
+    let matchedLoc = matchLocationByNameOrId(locations, requestedLocName);
+    if (!matchedLoc && requestedLocName) {
+      const liveLocs = await fetchHomeboxLocations(baseUrl, token, mode);
+      matchedLoc = matchLocationByNameOrId(liveLocs, requestedLocName);
+    }
     const description = args.description ? String(args.description) : '';
+    const requestedTags = parseTagInputList(args.tags);
+
+    const addTagIds: string[] = [];
+    const addTagNames: string[] = [];
+    const createTagNames: string[] = [];
+    if (requestedTags.length > 0) {
+      const liveTags =
+        tagsCatalog.length > 0
+          ? tagsCatalog
+          : await fetchHomeboxTags(baseUrl, token, mode);
+      const seenNames = new Set<string>();
+      for (const rawTag of requestedTags) {
+        const matched = matchTagByNameOrId(liveTags, rawTag);
+        if (matched) {
+          if (!addTagIds.includes(matched.id)) {
+            addTagIds.push(matched.id);
+            addTagNames.push(matched.name);
+            seenNames.add(matched.name.toLowerCase());
+          }
+        } else if (!seenNames.has(rawTag.toLowerCase())) {
+          seenNames.add(rawTag.toLowerCase());
+          createTagNames.push(rawTag);
+          addTagNames.push(rawTag);
+        }
+      }
+    }
 
     const locDisplay = matchedLoc?.name || requestedLocName || 'Unassigned';
     const locHierarchy = resolveLocationHierarchy(
@@ -2065,8 +2384,10 @@ async function executeVoiceToolCall(params: {
       matchedLoc?.id,
       locDisplay
     );
-    const summary = `Create "${name}" (Qty ${quantity}) in ${locDisplay}`;
-    const spokenText = `Ready to add ${quantity} ${name} to ${locDisplay}. Tap Confirm to save.`;
+    const tagSuffix =
+      addTagNames.length > 0 ? ` with tag${addTagNames.length === 1 ? '' : 's'} ${addTagNames.join(', ')}` : '';
+    const summary = `Create "${name}" (Qty ${quantity}) in ${locDisplay}${tagSuffix}`;
+    const spokenText = `Ready to add ${quantity} ${name} to ${locDisplay}${tagSuffix}. Tap Confirm to save.`;
     const pendingAction = {
       id: crypto.randomUUID(),
       type: 'create_item',
@@ -2075,6 +2396,9 @@ async function executeVoiceToolCall(params: {
       newLocationId: matchedLoc?.id || '',
       newLocationName: locDisplay,
       newDescription: description,
+      ...(addTagIds.length > 0 ? { addTagIds } : {}),
+      ...(addTagNames.length > 0 ? { addTagNames } : {}),
+      ...(createTagNames.length > 0 ? { createTagNames } : {}),
       summary,
     };
 
@@ -2087,8 +2411,238 @@ async function executeVoiceToolCall(params: {
         location: locHierarchy.name,
         parentLocations: locHierarchy.parentLocations,
         fullLocationPath: locHierarchy.fullPath,
+        ...(addTagNames.length > 0 ? { tags: addTagNames } : {}),
         instruction:
           'A confirmation card is now shown on screen. Briefly ask the user to review and tap Confirm to save this new item.',
+      },
+    };
+  }
+
+  if (callName === 'update_tags') {
+    const rawTargets = Array.isArray(args.targets)
+      ? args.targets
+      : args.target
+      ? [args.target]
+      : args.item_id
+      ? [args.item_id]
+      : args.location_name_or_id
+      ? [args.location_name_or_id]
+      : [];
+    const directTargets = rawTargets
+      .map((t) => String(t || '').trim())
+      .filter(Boolean);
+    const locationContentsOf = String(args.location_contents_of || '').trim();
+
+    let addTagInputs = parseTagInputList(args.add_tags);
+    const removeTagInputs = parseTagInputList(args.remove_tags);
+    if (addTagInputs.length === 0 && removeTagInputs.length === 0) {
+      addTagInputs = parseTagInputList(args.tags);
+    }
+
+    if (addTagInputs.length === 0 && removeTagInputs.length === 0) {
+      return {
+        pendingAction: null,
+        pendingActions: [],
+        spokenText: 'Please specify which tag you want to add or remove.',
+        toolResponse: {
+          error: 'You must specify at least one tag in add_tags or remove_tags.',
+        },
+      };
+    }
+
+    if (directTargets.length === 0 && !locationContentsOf) {
+      return {
+        pendingAction: null,
+        pendingActions: [],
+        spokenText: 'Please specify which item, tote, or location you want to tag.',
+        toolResponse: {
+          error: 'Specify at least one target in targets or a location in location_contents_of.',
+        },
+      };
+    }
+
+    const [liveLocations, liveTags] = await Promise.all([
+      fetchHomeboxLocations(baseUrl, token, mode),
+      fetchHomeboxTags(baseUrl, token, mode),
+    ]);
+    const catalog = liveLocations.length > 0 ? liveLocations : locations;
+    const effectiveTags = liveTags.length > 0 ? liveTags : tagsCatalog;
+
+    const resolvedTargetIds: string[] = [];
+    const skippedErrors: string[] = [];
+    const seenTargetIds = new Set<string>();
+
+    const pushTargetId = (id: string) => {
+      const clean = id.trim();
+      if (!clean || seenTargetIds.has(clean.toLowerCase())) return;
+      seenTargetIds.add(clean.toLowerCase());
+      resolvedTargetIds.push(clean);
+    };
+
+    if (locationContentsOf) {
+      const matchedLoc = matchLocationByNameOrId(catalog, locationContentsOf);
+      if (!matchedLoc) {
+        skippedErrors.push(
+          `No location or tote matched "${locationContentsOf}". Available locations: ${catalog
+            .slice(0, 30)
+            .map((l) => (l.assetId ? `${l.name} (${l.assetId})` : l.name))
+            .join(', ')}`
+        );
+      } else {
+        const locItems = await searchHomeboxItems(baseUrl, token, mode, {
+          locationId: matchedLoc.id,
+          pageSize: 50,
+        });
+        if (locItems.length === 0) {
+          skippedErrors.push(`"${matchedLoc.name}" currently has no items inside it.`);
+        } else {
+          for (const it of locItems) {
+            if (it.id) pushTargetId(String(it.id));
+          }
+        }
+      }
+    }
+
+    const uuidRegex =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    for (const rawTarget of directTargets) {
+      if (uuidRegex.test(rawTarget)) {
+        pushTargetId(rawTarget);
+        continue;
+      }
+
+      const matchedLoc = matchLocationByNameOrId(catalog, rawTarget);
+      if (matchedLoc) {
+        pushTargetId(matchedLoc.id);
+        continue;
+      }
+
+      // Check QR / Asset ID lookup (e.g., item asset number "000-221" or "221")
+      const numOnlyMatch = rawTarget.match(/^(?:item|asset)?\s*#?(\d+(?:-\d+)*)$/i);
+      if (numOnlyMatch) {
+        const assetRes = await resolveHomeboxQrOnServer(
+          baseUrl,
+          token,
+          mode,
+          catalog,
+          numOnlyMatch[1]
+        );
+        if (assetRes?.qrMatch?.id) {
+          pushTargetId(assetRes.qrMatch.id);
+          continue;
+        }
+      }
+
+      const searched = await searchHomeboxItems(baseUrl, token, mode, {
+        q: rawTarget,
+        pageSize: 10,
+      });
+      if (searched.length > 0) {
+        const numKey = canonicalNumberKey(rawTarget);
+        const exactAssetHit =
+          numKey &&
+          searched.find(
+            (it) => it.assetId && canonicalNumberKey(String(it.assetId)) === numKey
+          );
+        const exactNameHit = searched.find(
+          (it) => String(it.name || '').trim().toLowerCase() === rawTarget.toLowerCase()
+        );
+        const chosen = exactAssetHit || exactNameHit || searched[0];
+        if (chosen?.id) {
+          pushTargetId(String(chosen.id));
+          continue;
+        }
+      }
+
+      skippedErrors.push(`Could not find any item or tote matching "${rawTarget}".`);
+    }
+
+    const actions: Array<Record<string, unknown>> = [];
+    const unchangedNotes: string[] = [];
+
+    for (const targetId of resolvedTargetIds) {
+      const sub = await executeVoiceToolCall({
+        callName: 'move_or_update_item',
+        args: {
+          item_id: targetId,
+          ...(addTagInputs.length > 0 ? { add_tags: addTagInputs } : {}),
+          ...(removeTagInputs.length > 0 ? { remove_tags: removeTagInputs } : {}),
+        },
+        baseUrl,
+        token,
+        mode,
+        locations: catalog,
+        tags: effectiveTags,
+      });
+
+      if (sub.pendingAction) {
+        actions.push(sub.pendingAction);
+      } else if (sub.toolResponse.unchanged) {
+        unchangedNotes.push(String(sub.toolResponse.message || 'Already up to date.'));
+      } else if (sub.toolResponse.error) {
+        skippedErrors.push(String(sub.toolResponse.error));
+      }
+    }
+
+    if (actions.length === 0) {
+      const msg =
+        unchangedNotes[0] ||
+        skippedErrors[0] ||
+        'Could not prepare any tag changes for those targets.';
+      return {
+        pendingAction: null,
+        pendingActions: [],
+        spokenText: msg,
+        toolResponse: {
+          ...(unchangedNotes.length > 0
+            ? { status: 'no_changes_needed', message: unchangedNotes.join(' ') }
+            : { error: skippedErrors.join('; ') || msg }),
+        },
+      };
+    }
+
+    if (actions.length === 1) {
+      const single = actions[0];
+      return {
+        pendingAction: single,
+        pendingActions: actions,
+        spokenText: String(single.summary || 'Ready to update tags. Tap Confirm to apply.'),
+        toolResponse: {
+          status: 'awaiting_user_confirmation',
+          summary: single.summary,
+          itemName: single.itemName,
+          isLocation: Boolean(single.isLocation),
+          addTags: single.addTagNames || [],
+          removeTags: single.removeTagNames || [],
+          createNewTags: single.createTagNames || [],
+          ...(skippedErrors.length > 0 ? { skipped: skippedErrors } : {}),
+          instruction:
+            'A confirmation card with the exact tag changes is now shown on screen. Briefly confirm the tag update and ask the user to tap Confirm.',
+        },
+      };
+    }
+
+    const summary = `Update tags on ${actions.length} records`;
+    const spokenText = `Ready to update tags on ${actions.length} items. Review and tap Confirm All to apply.`;
+    return {
+      pendingAction: actions[0],
+      pendingActions: actions,
+      spokenText,
+      toolResponse: {
+        status: 'awaiting_user_confirmation',
+        queuedCount: actions.length,
+        summary,
+        items: actions.map((a) => ({
+          name: a.itemName,
+          isLocation: Boolean(a.isLocation),
+          addTags: a.addTagNames || [],
+          removeTags: a.removeTagNames || [],
+        })),
+        ...(unchangedNotes.length > 0 ? { alreadyUpToDateCount: unchangedNotes.length } : {}),
+        ...(skippedErrors.length > 0 ? { skipped: skippedErrors } : {}),
+        instruction:
+          'A batch confirmation card listing all proposed tag changes is now shown on screen. Briefly summarize them and ask the user to tap Confirm All.',
       },
     };
   }
@@ -2331,9 +2885,26 @@ async function executeVoiceToolCall(params: {
     let itemId = String(args.item_id || '').trim();
     let itemRes = await fetchHomeboxItemById(baseUrl, token, mode, itemId);
     if (!itemRes.ok && itemId) {
-      const matchedLocFallback = matchLocationByNameOrId(locations, itemId);
+      let matchedLocFallback = matchLocationByNameOrId(locations, itemId);
+      if (!matchedLocFallback) {
+        const liveLocs = await fetchHomeboxLocations(baseUrl, token, mode);
+        matchedLocFallback = matchLocationByNameOrId(liveLocs, itemId);
+      }
       if (matchedLocFallback) {
         itemId = matchedLocFallback.id;
+        itemRes = await fetchHomeboxItemById(baseUrl, token, mode, itemId);
+      }
+    }
+    if (!itemRes.ok && itemId) {
+      const qrFallback = await resolveHomeboxQrOnServer(
+        baseUrl,
+        token,
+        mode,
+        locations,
+        itemId
+      );
+      if (qrFallback?.qrMatch?.id) {
+        itemId = qrFallback.qrMatch.id;
         itemRes = await fetchHomeboxItemById(baseUrl, token, mode, itemId);
       }
     }
@@ -2350,9 +2921,9 @@ async function executeVoiceToolCall(params: {
     if (!itemRes.ok || !itemRes.data || typeof itemRes.data !== 'object') {
       return {
         pendingAction: null,
-        spokenText: `I couldn't load that item from Homebox to prepare the update.`,
+        spokenText: `I couldn't load that item or tote from Homebox to prepare the update.`,
         toolResponse: {
-          error: 'Could not find or load that item from Homebox.',
+          error: 'Could not find or load that item or tote from Homebox.',
         },
       };
     }
@@ -2367,12 +2938,17 @@ async function executeVoiceToolCall(params: {
       ) ||
       locations.some((l) => l.id.toLowerCase() === itemId.toLowerCase());
 
+    const addTagInputs = parseTagInputList(args.add_tags);
+    const removeTagInputs = parseTagInputList(args.remove_tags);
+    const hasTagEdits = addTagInputs.length > 0 || removeTagInputs.length > 0;
+
     const hasNonMoveItemEdits =
       typeof args.new_quantity === 'number' ||
       args.new_description !== undefined ||
-      args.new_notes !== undefined;
+      args.new_notes !== undefined ||
+      hasTagEdits;
 
-    // If Gemini passed a location/tote UUID to move_or_update_item without item-only edits,
+    // If Gemini passed a location/tote UUID to move_or_update_item without other edits,
     // delegate seamlessly to the dedicated move_location handler for cycle checks & clean UI.
     if (currentIsLocation && !hasNonMoveItemEdits && args.new_location_name !== undefined) {
       return executeVoiceToolCall({
@@ -2386,7 +2962,18 @@ async function executeVoiceToolCall(params: {
         token,
         mode,
         locations,
+        tags: tagsCatalog,
       });
+    }
+
+    if (currentIsLocation && hasTagEdits && mode !== 'entities') {
+      const msg =
+        'Your Homebox server is running legacy mode (v0.25 or earlier), which only supports tags on items rather than locations. Ask me to tag all items inside that tote instead.';
+      return {
+        pendingAction: null,
+        spokenText: msg,
+        toolResponse: { error: msg },
+      };
     }
 
     const currentLoc = (current.location || current.parent) as
@@ -2394,10 +2981,83 @@ async function executeVoiceToolCall(params: {
       | null
       | undefined;
     const oldLocationId = currentLoc?.id || '';
-    const oldLocationName = currentLoc?.name || 'Unassigned';
+    const oldLocationName = currentLoc?.name || (currentIsLocation ? 'Top Level (No Parent)' : 'Unassigned');
     const oldQuantity = typeof current.quantity === 'number' ? current.quantity : 1;
     const oldDescription = String(current.description || '');
     const oldNotes = String(current.notes || '');
+
+    const rawCurrentTags = Array.isArray(current.tags)
+      ? current.tags
+      : Array.isArray(current.labels)
+      ? current.labels
+      : [];
+    const existingTagObjects = rawCurrentTags
+      .map((t) => {
+        if (!t || typeof t !== 'object') return null;
+        const rec = t as { id?: unknown; name?: unknown };
+        const id = rec.id ? String(rec.id).trim() : '';
+        const name = rec.name ? String(rec.name).trim() : '';
+        return id ? { id, name: name || id } : null;
+      })
+      .filter((t): t is { id: string; name: string } => Boolean(t));
+    const existingTagIdSet = new Set(existingTagObjects.map((t) => t.id.toLowerCase()));
+    const existingTagNameSet = new Set(existingTagObjects.map((t) => t.name.toLowerCase()));
+    const existingTagNames = existingTagObjects.map((t) => t.name);
+
+    const addTagIds: string[] = [];
+    const addTagNames: string[] = [];
+    const createTagNames: string[] = [];
+    const removeTagIds: string[] = [];
+    const removeTagNames: string[] = [];
+
+    if (hasTagEdits) {
+      const effectiveTags =
+        tagsCatalog.length > 0
+          ? tagsCatalog
+          : await fetchHomeboxTags(baseUrl, token, mode);
+      const seenAddNames = new Set<string>();
+      for (const rawTag of addTagInputs) {
+        const matched = matchTagByNameOrId(effectiveTags, rawTag);
+        if (matched) {
+          if (
+            !existingTagIdSet.has(matched.id.toLowerCase()) &&
+            !addTagIds.includes(matched.id)
+          ) {
+            addTagIds.push(matched.id);
+            addTagNames.push(matched.name);
+            seenAddNames.add(matched.name.toLowerCase());
+          }
+        } else {
+          const lower = rawTag.toLowerCase();
+          if (!existingTagNameSet.has(lower) && !seenAddNames.has(lower)) {
+            seenAddNames.add(lower);
+            createTagNames.push(rawTag);
+            addTagNames.push(rawTag);
+          }
+        }
+      }
+
+      for (const rawTag of removeTagInputs) {
+        const matchedFromEntity = existingTagObjects.find(
+          (t) =>
+            t.id.toLowerCase() === rawTag.toLowerCase() ||
+            t.name.toLowerCase() === rawTag.toLowerCase()
+        );
+        const matchedFromCatalog = matchedFromEntity
+          ? null
+          : matchTagByNameOrId(effectiveTags, rawTag);
+        const resolvedId = matchedFromEntity?.id || matchedFromCatalog?.id || '';
+        const resolvedName = matchedFromEntity?.name || matchedFromCatalog?.name || '';
+        if (
+          resolvedId &&
+          existingTagIdSet.has(resolvedId.toLowerCase()) &&
+          !removeTagIds.includes(resolvedId)
+        ) {
+          removeTagIds.push(resolvedId);
+          removeTagNames.push(resolvedName || rawTag);
+        }
+      }
+    }
 
     const requestedLocName = args.new_location_name
       ? String(args.new_location_name)
@@ -2456,7 +3116,7 @@ async function executeVoiceToolCall(params: {
     const newNotes =
       args.new_notes !== undefined ? String(args.new_notes) : oldNotes;
 
-    const itemName = String(current.name || 'Item');
+    const itemName = String(current.name || (currentIsLocation ? 'Location' : 'Item'));
     const changes: string[] = [];
     if (newLocationId !== oldLocationId || newLocationName !== oldLocationName) {
       changes.push(`move from ${oldLocationName} to ${newLocationName}`);
@@ -2464,11 +3124,37 @@ async function executeVoiceToolCall(params: {
     if (!currentIsLocation && newQuantity !== oldQuantity) {
       changes.push(`change quantity from ${oldQuantity} to ${newQuantity}`);
     }
+    if (addTagNames.length > 0) {
+      changes.push(
+        `add tag${addTagNames.length === 1 ? '' : 's'} ${addTagNames.join(', ')}`
+      );
+    }
+    if (removeTagNames.length > 0) {
+      changes.push(
+        `remove tag${removeTagNames.length === 1 ? '' : 's'} ${removeTagNames.join(', ')}`
+      );
+    }
     if (newDescription !== oldDescription) {
       changes.push('update description');
     }
     if (newNotes !== oldNotes) {
       changes.push('update notes');
+    }
+
+    if (changes.length === 0 && hasTagEdits) {
+      const alreadyMsg =
+        addTagInputs.length > 0 && removeTagInputs.length === 0
+          ? `"${itemName}" already has ${addTagInputs.length === 1 ? 'that tag' : 'those tags'}.`
+          : `No tag changes were needed on "${itemName}".`;
+      return {
+        pendingAction: null,
+        spokenText: alreadyMsg,
+        toolResponse: {
+          unchanged: true,
+          message: alreadyMsg,
+          existingTags: existingTagNames,
+        },
+      };
     }
 
     const changeText =
@@ -2480,6 +3166,7 @@ async function executeVoiceToolCall(params: {
       type: 'move_or_update_item',
       itemId,
       itemName,
+      isLocation: currentIsLocation,
       oldLocationId,
       oldLocationName,
       newLocationId,
@@ -2490,6 +3177,12 @@ async function executeVoiceToolCall(params: {
       newDescription,
       oldNotes,
       newNotes,
+      ...(existingTagNames.length > 0 ? { existingTags: existingTagNames } : {}),
+      ...(addTagIds.length > 0 ? { addTagIds } : {}),
+      ...(addTagNames.length > 0 ? { addTagNames } : {}),
+      ...(createTagNames.length > 0 ? { createTagNames } : {}),
+      ...(removeTagIds.length > 0 ? { removeTagIds } : {}),
+      ...(removeTagNames.length > 0 ? { removeTagNames } : {}),
       summary,
     };
 
@@ -2499,9 +3192,13 @@ async function executeVoiceToolCall(params: {
       toolResponse: {
         status: 'awaiting_user_confirmation',
         summary,
+        isLocation: currentIsLocation,
         oldLocationFullPath: oldLocHierarchy.fullPath,
         newLocationFullPath: newLocHierarchy.fullPath,
         newParentLocations: newLocHierarchy.parentLocations,
+        ...(addTagNames.length > 0 ? { addTags: addTagNames } : {}),
+        ...(createTagNames.length > 0 ? { createNewTags: createTagNames } : {}),
+        ...(removeTagNames.length > 0 ? { removeTags: removeTagNames } : {}),
         instruction:
           'A confirmation card with the exact changes is now shown on screen. Briefly ask the user to review and tap Confirm to apply.',
       },
@@ -2625,13 +3322,21 @@ async function executeVoiceToolCall(params: {
 
   if (callName === 'get_location_contents') {
     const locName = String(args.location_name || '').trim();
-    const matchedLoc = matchLocationByNameOrId(locations, locName);
+    let catalog = locations;
+    let matchedLoc = matchLocationByNameOrId(catalog, locName);
+    if (!matchedLoc) {
+      const liveLocations = await fetchHomeboxLocations(baseUrl, token, mode);
+      if (liveLocations.length > 0) {
+        catalog = liveLocations;
+        matchedLoc = matchLocationByNameOrId(catalog, locName);
+      }
+    }
 
     if (!matchedLoc) {
       return {
         items: [],
         toolResponse: {
-          error: `No location matched "${locName}". Available locations: ${locations
+          error: `No location matched "${locName}". Available locations: ${catalog
             .map((l) => l.fullPath || l.name)
             .join(', ')}`,
         },
@@ -2643,7 +3348,7 @@ async function executeVoiceToolCall(params: {
       pageSize: 50,
     });
 
-    const locInfo = resolveLocationHierarchy(locations, matchedLoc.id, matchedLoc.name);
+    const locInfo = resolveLocationHierarchy(catalog, matchedLoc.id, matchedLoc.name);
 
     return {
       items: foundItems,
@@ -2659,10 +3364,22 @@ async function executeVoiceToolCall(params: {
             | null
             | undefined;
           const itemLocInfo = resolveLocationHierarchy(
-            locations,
+            catalog,
             itemLoc?.id || matchedLoc.id,
             itemLoc?.name || matchedLoc.name
           );
+          const rawTags = Array.isArray(it.labels)
+            ? it.labels
+            : Array.isArray(it.tags)
+              ? it.tags
+              : [];
+          const tags = rawTags
+            .map((t) =>
+              t && typeof t === 'object' && 'name' in t
+                ? String((t as { name?: unknown }).name || '').trim()
+                : ''
+            )
+            .filter(Boolean);
           return {
             id: it.id,
             name: it.name,
@@ -2670,6 +3387,7 @@ async function executeVoiceToolCall(params: {
             location: itemLocInfo.name,
             parentLocations: itemLocInfo.parentLocations,
             fullLocationPath: itemLocInfo.fullPath,
+            tags,
             description: it.description || '',
             assetId: it.assetId || '',
             hasPhoto: Boolean(it.thumbnailId || it.imageId),
@@ -2797,7 +3515,8 @@ async function executeVoiceToolCall(params: {
 function buildVoiceSystemInstruction(
   locations: SimpleLocation[],
   forLiveAudio: boolean,
-  customInstructions?: string
+  customInstructions?: string,
+  tags: SimpleTag[] = []
 ): string {
   const locationCatalogText =
     locations.length > 0
@@ -2810,14 +3529,29 @@ function buildVoiceSystemInstruction(
               parents.length > 0
                 ? ` [Full path: "${l.fullPath || [...parents, l.name].join(' > ')}", Parent locations: ${parents.map((p) => `"${p}"`).join(' > ')}]`
                 : '';
-            return `- "${l.name}"${hierarchyText} (UUID: ${l.id})`;
+            const assetSuffix =
+              l.assetId && !l.name.toLowerCase().includes(l.assetId.toLowerCase())
+                ? ` [ID: ${l.assetId}]`
+                : '';
+            return `- "${l.name}"${assetSuffix}${hierarchyText} (UUID: ${l.id})`;
           })
           .join('\n')
       : '(No locations loaded yet)';
 
+  const tagCatalogText =
+    tags.length > 0
+      ? tags
+          .map((t) => {
+            const pathHint =
+              t.fullPath && t.fullPath !== t.name ? ` [Path: "${t.fullPath}"]` : '';
+            return `- "${t.name}"${pathHint} (UUID: ${t.id})`;
+          })
+          .join('\n')
+      : '(No tags configured yet)';
+
   const styleRule = forLiveAudio
-    ? '6. Default style (unless overridden by User Custom Instructions below): Speak naturally, warmly, and concisely (1-2 short conversational sentences). Never read UUIDs or markdown aloud. When a write/delete tool returns awaiting_user_confirmation, briefly summarize the change and ask the user to tap Confirm on screen.'
-    : '6. Default style (unless overridden by User Custom Instructions below): Keep final answers concise, clear, and direct (1-2 sentences, plain text without markdown bullet walls).';
+    ? '9. Default style (unless overridden by User Custom Instructions below): Speak naturally, warmly, and concisely (1-2 short conversational sentences). Never read UUIDs or markdown aloud. When a write/delete tool returns awaiting_user_confirmation, briefly summarize the change and ask the user to tap Confirm on screen.'
+    : '9. Default style (unless overridden by User Custom Instructions below): Keep final answers concise, clear, and direct (1-2 sentences, plain text without markdown bullet walls).';
 
   const trimmedCustom =
     typeof customInstructions === 'string'
@@ -2829,22 +3563,29 @@ function buildVoiceSystemInstruction(
     : '';
 
   const visualRule = forLiveAudio
-    ? '8. Live Camera & Visual Recognition: The user may enable their live camera at any time. When camera video frames are streaming, observe what they are holding or pointing at (brands, model numbers, tools, parts, or tote labels). If they ask what an item is, whether they already own it, or where it belongs, call search_inventory (and lookup_homebox_qr if you see a printed Homebox asset ID). Whenever a [HOMEBOX_QR_RESOLVED] message arrives, treat it as an authoritative exact Homebox match and report its name and location concisely.'
-    : '8. Visual Photo Lookup & QR Recognition: When the user attaches a photo:\n   - If a [HOMEBOX_QR_RESOLVED] block is present, treat that resolved item or location as an authoritative exact Homebox match.\n   - Otherwise, identify the visible item (brand, model, type, printed asset ID) and run search_inventory (or lookup_homebox_qr if a printed asset ID is visible) with 1-2 focused queries to check if it already exists in Homebox.\n   - Whenever search_inventory returns plausible candidates with hasPhoto=true (up to 4), call compare_candidate_item_photos on those top candidate item_ids so you can visually compare the user photo against the stored Homebox item photos before concluding.\n   - If it matches an existing item, tell the user the exact item name and where it is stored (and propose move_or_update_item if they asked to move it).\n   - If it does NOT appear to exist in Homebox yet, say so clearly and offer to add it. At the very end of your response on a new line, include a machine-readable hint in the exact format [[DRAFT: Concise Item Name | Short 1-sentence description]] (no markdown) so the app can pre-fill the Add Item form if the user taps Add Item with Photo.';
+    ? '10. Live Camera & Visual Recognition: The user may enable their live camera at any time. When camera video frames are streaming, observe what they are holding or pointing at (brands, model numbers, tools, parts, or tote labels). If they ask what an item is, whether they already own it, or where it belongs, call search_inventory (and lookup_homebox_qr if you see a printed Homebox asset ID). Whenever a [HOMEBOX_QR_RESOLVED] message arrives, treat it as an authoritative exact Homebox match and report its name and location concisely.'
+    : '10. Visual Photo Lookup & QR Recognition: When the user attaches a photo:\n   - If a [HOMEBOX_QR_RESOLVED] block is present, treat that resolved item or location as an authoritative exact Homebox match.\n   - Otherwise, identify the visible item (brand, model, type, printed asset ID) and run search_inventory (or lookup_homebox_qr if a printed asset ID is visible) with 1-2 focused queries to check if it already exists in Homebox.\n   - Whenever search_inventory returns plausible candidates with hasPhoto=true (up to 4), call compare_candidate_item_photos on those top candidate item_ids so you can visually compare the user photo against the stored Homebox item photos before concluding.\n   - If it matches an existing item, tell the user the exact item name and where it is stored (and propose move_or_update_item if they asked to move it).\n   - If it does NOT appear to exist in Homebox yet, say so clearly and offer to add it. At the very end of your response on a new line, include a machine-readable hint in the exact format [[DRAFT: Concise Item Name | Short 1-sentence description]] (no markdown) so the app can pre-fill the Add Item form if the user taps Add Item with Photo.';
 
   return `You are Homebox Pocket, a concise, accurate inventory assistant for a self-hosted Homebox home inventory server.
 
-Valid Homebox Locations / Totes (match spoken or typed location names like "Tote 4" to these exact names, parent hierarchies, and UUIDs):
+Valid Homebox Locations / Totes (match spoken or typed location names or tote numbers like "Tote 4", "37", or "000-037" to these exact names, IDs, parent hierarchies, and UUIDs):
 ${locationCatalogText}
+
+Valid Homebox Tags (match spoken or typed tag names to these exact tag names and UUIDs):
+${tagCatalogText}
 
 Rules:
 1. For finding items ("Where is my NOCO charger?", "Do I have AA batteries?"), call search_inventory.
-2. For listing contents of a tote/location ("What is in Tote 4?"), call get_location_contents using the exact matching location name from the list above.
-3. Moving locations, totes, shelves, and containers to a different parent location—or to top level (no parent)—IS fully allowed and supported. Whenever the user asks to move a location or tote (e.g., "Move Tote 4 to the Garage", "Put Camping Bin inside Basement", or "Move Tote 4 to top level"), ALWAYS call move_location directly using the exact location name or UUID from the Valid Homebox Locations / Totes list above. Never claim you cannot move a location or tote, and do NOT call search_inventory first for locations.
-4. For moving MULTIPLE items and/or locations in one request (e.g., "Move my drill and sander to Tote 4", "Move Tote 1, Tote 2, and Tote 3 to Garage", or "Move everything in Tote 5 to Tote 8"): look up any needed item UUIDs first (you may call search_inventory multiple times in parallel or call get_location_contents), then call bulk_move_entities once with ALL target UUIDs/names—or call move_or_update_item / move_location for every single target. All proposed moves are automatically combined into one batch confirmation card for the user to approve at once.
-5. For moving, updating, or deleting a single existing inventory item when you do NOT yet know its item_id UUID: FIRST call search_inventory to find the exact item and its UUID, THEN call move_or_update_item or delete_item with that exact item_id.
-6. For adding a new item ("Add 3 packs of zip ties to Tote 4"), call create_item with the exact matched location_name.
-7. Tool results include each item's immediate "location", its "parentLocations" array (from outermost parent to immediate parent), its "fullLocationPath" (e.g., "Remote Locker > Sea-doo box"), "tags", "assetId", and "quantity". Use these fields faithfully whenever relevant or requested by the user.
+2. For listing contents of a tote/location ("What is in Tote 4?", "What is in tote 37?"), call get_location_contents using the matching location name or tote number.
+3. Moving locations, totes, shelves, and containers to a different parent location—or to top level (no parent)—IS fully allowed and supported. Whenever the user asks to move a location or tote (e.g., "Move Tote 4 to the Garage", "Put Camping Bin inside Basement", or "Move Tote 4 to top level"), ALWAYS call move_location directly using the exact location name, tote number, or UUID from the Valid Homebox Locations / Totes list above. Never claim you cannot move a location or tote, and do NOT call search_inventory first for locations.
+4. Adding and removing Homebox tags on items, on totes/locations directly, or on all items inside a tote IS fully supported. NEVER claim you cannot add or remove tags, and NEVER write tags into the Notes or Description fields.
+   - When the user gives a tote/location number or name and asks to add/remove a tag on that tote (e.g., "Add the Move Home tag to tote 37", "Tag 000-037 as Camping", "Remove Donate tag from Tote 4"), ALWAYS call update_tags with targets: ["<tote name, number, or UUID>"] and add_tags / remove_tags using the exact matching names from Valid Homebox Tags above.
+   - When the user asks to tag ALL items stored inside a tote/location (e.g., "Add the Camping tag to everything in tote 37"), call update_tags with location_contents_of: "<tote name, number, or UUID>" and add_tags / remove_tags.
+   - When the user asks to tag one or more specific inventory items, look up their UUIDs via search_inventory if needed, then call update_tags (or move_or_update_item with add_tags / remove_tags).
+5. For moving MULTIPLE items and/or locations in one request (e.g., "Move my drill and sander to Tote 4", "Move Tote 1, Tote 2, and Tote 3 to Garage", or "Move everything in Tote 5 to Tote 8"): look up any needed item UUIDs first (you may call search_inventory multiple times in parallel or call get_location_contents), then call bulk_move_entities once with ALL target UUIDs/names—or call move_or_update_item / move_location for every single target. All proposed moves are automatically combined into one batch confirmation card for the user to approve at once.
+6. For moving, updating, or deleting a single existing inventory item when you do NOT yet know its item_id UUID: FIRST call search_inventory to find the exact item and its UUID, THEN call move_or_update_item or delete_item with that exact item_id.
+7. For adding a new item ("Add 3 packs of zip ties to Tote 4 with the Camping tag"), call create_item with the exact matched location_name and optional tags array.
+8. Tool results include each item's immediate "location", its "parentLocations" array (from outermost parent to immediate parent), its "fullLocationPath" (e.g., "Remote Locker > Sea-doo box"), "tags", "assetId", and "quantity". Use these fields faithfully whenever relevant or requested by the user.
 ${visualRule}
 ${styleRule}${customBlock}`;
 }
@@ -3974,12 +4715,10 @@ async function createApp() {
 
       const mode = await detectHomeboxApiMode(baseUrl, token);
 
-      const locations = await ensureLocationsWithHierarchy(
-        baseUrl,
-        token,
-        mode,
-        req.body?.locations
-      );
+      const [locations, tags] = await Promise.all([
+        ensureLocationsWithHierarchy(baseUrl, token, mode, req.body?.locations),
+        fetchHomeboxTags(baseUrl, token, mode),
+      ]);
 
       const customInstructions =
         typeof req.body?.customInstructions === 'string'
@@ -3989,7 +4728,8 @@ async function createApp() {
       const systemInstruction = buildVoiceSystemInstruction(
         locations,
         false,
-        customInstructions
+        customInstructions,
+        tags
       );
 
       const rawRequestedModel =
@@ -4044,7 +4784,13 @@ async function createApp() {
 
       const enqueuePending = (action: Record<string, unknown> | null | undefined) => {
         if (!action) return;
-        const key = `${String(action.type || '')}:${String(action.itemId || action.itemName || '')}:${String(action.newLocationId || '')}`;
+        const addTagKey = Array.isArray(action.addTagNames)
+          ? (action.addTagNames as string[]).join(',')
+          : '';
+        const removeTagKey = Array.isArray(action.removeTagNames)
+          ? (action.removeTagNames as string[]).join(',')
+          : '';
+        const key = `${String(action.type || '')}:${String(action.itemId || action.itemName || '')}:${String(action.newLocationId || '')}:${addTagKey}:${removeTagKey}`;
         if (seenPendingKeys.has(key)) return;
         seenPendingKeys.add(key);
         collectedPendingActions.push(action);
@@ -4144,6 +4890,7 @@ async function createApp() {
             token,
             mode,
             locations,
+            tags,
           });
 
           if (execResult.qrMatch && !resolvedQrMatch) {
@@ -5113,16 +5860,37 @@ async function createApp() {
         const locationId = action.newLocationId ? String(action.newLocationId) : undefined;
         const description = action.newDescription ? String(action.newDescription) : '';
 
+        const addTagIds = Array.isArray(action.addTagIds)
+          ? (action.addTagIds as unknown[]).map((id) => String(id || '').trim()).filter(Boolean)
+          : [];
+        const createTagNames = Array.isArray(action.createTagNames)
+          ? (action.createTagNames as unknown[])
+              .map((n) => String(n || '').trim())
+              .filter(Boolean)
+          : [];
+        const createdTagIds =
+          createTagNames.length > 0
+            ? await ensureTagsExistInHomebox(baseUrl, token, mode, createTagNames)
+            : [];
+        const initialTagIds = Array.from(new Set([...addTagIds, ...createdTagIds]));
+
         let createBody: Record<string, unknown>;
         if (mode === 'entities') {
           const defaultTypeId = await getDefaultItemEntityTypeId(baseUrl, token);
           createBody = buildEntityCreateBody(
-            { name, description, quantity, parentId: locationId },
+            {
+              name,
+              description,
+              quantity,
+              parentId: locationId,
+              ...(initialTagIds.length > 0 ? { tagIds: initialTagIds } : {}),
+            },
             defaultTypeId
           );
         } else {
           createBody = { name, description, quantity };
           if (locationId) createBody.locationId = locationId;
+          if (initialTagIds.length > 0) createBody.labelIds = initialTagIds;
         }
 
         const createdRes = await homeboxJsonFetch(baseUrl, token, resource, {
@@ -5144,7 +5912,11 @@ async function createApp() {
           string,
           unknown
         >;
-        if (createdItem.id && quantity !== 1 && createdItem.quantity !== quantity) {
+        const needsFollowUpPut =
+          createdItem.id &&
+          ((quantity !== 1 && createdItem.quantity !== quantity) ||
+            initialTagIds.length > 0);
+        if (needsFollowUpPut) {
           const fullRes = await fetchHomeboxItemById(
             baseUrl,
             token,
@@ -5152,22 +5924,39 @@ async function createApp() {
             String(createdItem.id)
           );
           if (fullRes.ok && fullRes.data && typeof fullRes.data === 'object') {
-            const merged = buildMergedItemUpdatePayload(
-              fullRes.data as Record<string, unknown>,
-              { quantity },
-              mode
-            );
-            const putRes = await homeboxJsonFetch(
-              baseUrl,
-              token,
-              `${resource}/${encodeURIComponent(String(createdItem.id))}`,
-              { method: 'PUT', body: merged }
-            );
-            if (putRes.ok && putRes.data && typeof putRes.data === 'object') {
-              createdItem = normalizeEntityToItem(putRes.data) as Record<
-                string,
-                unknown
-              >;
+            const existingOnCreated = Array.isArray(
+              (fullRes.data as { labels?: unknown[] }).labels
+            )
+              ? ((fullRes.data as { labels: Array<{ id?: string }> }).labels || [])
+                  .map((l) => l.id)
+                  .filter(Boolean)
+              : Array.isArray((fullRes.data as { tags?: unknown[] }).tags)
+              ? ((fullRes.data as { tags: Array<{ id?: string }> }).tags || [])
+                  .map((t) => t.id)
+                  .filter(Boolean)
+              : [];
+            const missingTags = initialTagIds.some((id) => !existingOnCreated.includes(id));
+            if ((quantity !== 1 && createdItem.quantity !== quantity) || missingTags) {
+              const merged = buildMergedItemUpdatePayload(
+                fullRes.data as Record<string, unknown>,
+                {
+                  quantity,
+                  ...(initialTagIds.length > 0 ? { labelIds: initialTagIds } : {}),
+                },
+                mode
+              );
+              const putRes = await homeboxJsonFetch(
+                baseUrl,
+                token,
+                `${resource}/${encodeURIComponent(String(createdItem.id))}`,
+                { method: 'PUT', body: merged }
+              );
+              if (putRes.ok && putRes.data && typeof putRes.data === 'object') {
+                createdItem = normalizeEntityToItem(putRes.data) as Record<
+                  string,
+                  unknown
+                >;
+              }
             }
           }
         }
@@ -5296,7 +6085,31 @@ async function createApp() {
           return;
         }
 
-        // Always fetch full item first before PUT so no fields are lost
+        const addTagIds = Array.isArray(action.addTagIds)
+          ? (action.addTagIds as unknown[]).map((id) => String(id || '').trim()).filter(Boolean)
+          : [];
+        const removeTagIds = Array.isArray(action.removeTagIds)
+          ? (action.removeTagIds as unknown[])
+              .map((id) => String(id || '').trim())
+              .filter(Boolean)
+          : [];
+        const createTagNames = Array.isArray(action.createTagNames)
+          ? (action.createTagNames as unknown[])
+              .map((n) => String(n || '').trim())
+              .filter(Boolean)
+          : [];
+        const hasTagMutation =
+          addTagIds.length > 0 || removeTagIds.length > 0 || createTagNames.length > 0;
+
+        if (action.isLocation === true && hasTagMutation && mode !== 'entities') {
+          res.status(400).json({
+            error:
+              'Legacy Homebox servers (v0.25 and earlier) only support tags on items, not locations.',
+          });
+          return;
+        }
+
+        // Always fetch full item/entity first before PUT so no fields are lost
         const fullRes = await fetchHomeboxItemById(baseUrl, token, mode, itemId);
         if (!fullRes.ok || !fullRes.data || typeof fullRes.data !== 'object') {
           res
@@ -5305,8 +6118,34 @@ async function createApp() {
           return;
         }
 
+        const fullObj = fullRes.data as Record<string, unknown>;
+        let nextLabelIds: string[] | undefined;
+
+        if (hasTagMutation) {
+          const existingRaw = Array.isArray(fullObj.tags)
+            ? fullObj.tags
+            : Array.isArray(fullObj.labels)
+            ? fullObj.labels
+            : [];
+          const existingIds = existingRaw
+            .map((t) =>
+              t && typeof t === 'object' && 'id' in t
+                ? String((t as { id?: unknown }).id || '').trim()
+                : ''
+            )
+            .filter(Boolean);
+          const createdIds =
+            createTagNames.length > 0
+              ? await ensureTagsExistInHomebox(baseUrl, token, mode, createTagNames)
+              : [];
+          const removeSet = new Set(removeTagIds.map((id) => id.toLowerCase()));
+          const mergedIds = Array.from(new Set([...existingIds, ...addTagIds, ...createdIds]))
+            .filter((id) => !removeSet.has(id.toLowerCase()));
+          nextLabelIds = mergedIds;
+        }
+
         const merged = buildMergedItemUpdatePayload(
-          fullRes.data as Record<string, unknown>,
+          fullObj,
           {
             locationId:
               action.newLocationId !== undefined
@@ -5321,6 +6160,7 @@ async function createApp() {
                 ? String(action.newDescription)
                 : undefined,
             notes: action.newNotes !== undefined ? String(action.newNotes) : undefined,
+            ...(nextLabelIds !== undefined ? { labelIds: nextLabelIds } : {}),
           },
           mode
         );
@@ -5414,6 +6254,7 @@ async function createApp() {
       token: string;
       mode: HomeboxApiMode;
       locations: SimpleLocation[];
+      tags: SimpleTag[];
     } | null = null;
 
     const safeSend = (payload: Record<string, unknown>) => {
@@ -5466,13 +6307,16 @@ async function createApp() {
           const voiceName = sanitizeVoiceName(msg.voiceName);
           const mode = await detectHomeboxApiMode(baseUrl, token);
 
-          const locations = await ensureLocationsWithHierarchy(
-            baseUrl,
-            token,
-            mode,
-            msg.locations
-          );
-          liveContext = { baseUrl, token, mode, locations };
+          const [locations, tags] = await Promise.all([
+            ensureLocationsWithHierarchy(
+              baseUrl,
+              token,
+              mode,
+              msg.locations
+            ),
+            fetchHomeboxTags(baseUrl, token, mode),
+          ]);
+          liveContext = { baseUrl, token, mode, locations, tags };
 
           const customInstructions =
             typeof msg.customInstructions === 'string'
@@ -5482,7 +6326,8 @@ async function createApp() {
           const systemInstruction = buildVoiceSystemInstruction(
             locations,
             true,
-            customInstructions
+            customInstructions,
+            tags
           );
           const liveAi = getGeminiV1BetaClient();
 
@@ -5545,6 +6390,7 @@ async function createApp() {
                         token,
                         mode,
                         locations,
+                        tags,
                       });
                       if (execResult.items) {
                         safeSend({ type: 'items', items: execResult.items });

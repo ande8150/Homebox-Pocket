@@ -11,6 +11,21 @@ export interface AppRelease {
  */
 export const APP_RELEASES: AppRelease[] = [
   {
+    version: '1.18.2',
+    date: 'Dec 17, 2026',
+    changes: [
+      'Added full Homebox tag management to both Gemini Live Voice and Text Assistant so you can add or remove tags on totes/locations (including by tote number such as “37” or “000-037”), individual items, all items inside a tote, or newly created items—without putting tags into notes.',
+      'Updated the Assistant confirmation cards (both single and batch) to display clear tag additions, newly created tags, and tag removals before saving to Homebox.',
+    ],
+  },
+  {
+    version: '1.18.1',
+    date: 'Dec 17, 2026',
+    changes: [
+      'Improved thermal label text layout so item and location names automatically wrap across all available vertical rows on the label and step down font size gracefully when needed, instead of cutting off after two lines when extra room is available.',
+    ],
+  },
+  {
     version: '1.18.0',
     date: 'Dec 12, 2026',
     changes: [

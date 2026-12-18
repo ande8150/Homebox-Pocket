@@ -222,6 +222,7 @@ export interface PendingVoiceAction {
   type: PendingVoiceActionType;
   itemId?: string;
   itemName: string;
+  isLocation?: boolean;
   oldLocationId?: string;
   oldLocationName?: string;
   newLocationId?: string;
@@ -232,6 +233,12 @@ export interface PendingVoiceAction {
   newDescription?: string;
   oldNotes?: string;
   newNotes?: string;
+  existingTags?: string[];
+  addTagIds?: string[];
+  addTagNames?: string[];
+  removeTagIds?: string[];
+  removeTagNames?: string[];
+  createTagNames?: string[];
   summary: string;
 }
 
