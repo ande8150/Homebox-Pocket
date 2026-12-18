@@ -221,6 +221,7 @@ export class LiveVoiceClient {
           type: 'init',
           serverUrl: settings.serverUrl,
           apiToken: settings.apiToken,
+          liveModel: settings.liveModel || 'gemini-live-1',
           voiceName: settings.liveVoiceName || 'Kore',
           customInstructions: settings.assistantInstructions.trim() || undefined,
           locations: buildVoiceLocationPayload(locations, locationAncestorMap),

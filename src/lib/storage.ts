@@ -3,6 +3,7 @@ import type {
   ImageResizePreset,
   LabelLayoutStyle,
   LabelSizePreset,
+  LiveModelId,
   NiimbotModelId,
   PrinterBrand,
   PrinterLabelSettings,
@@ -14,6 +15,7 @@ export const DEFAULT_SERVER_URL = 'https://inventory.theandersons.ca';
 export const DEFAULT_IMAGE_RESIZE_PRESET: ImageResizePreset = 'medium';
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 export const DEFAULT_VOICE_ENGINE: VoiceEngine = 'live';
+export const DEFAULT_LIVE_MODEL: LiveModelId = 'gemini-live-1';
 export const DEFAULT_LIVE_VOICE = 'Kore';
 
 export const DEFAULT_PRINTER_SETTINGS: PrinterLabelSettings = {
@@ -195,6 +197,31 @@ export interface GeminiVoiceOption {
   tone: string;
 }
 
+export interface GeminiLiveModelOption {
+  id: LiveModelId;
+  label: string;
+  shortLabel: string;
+  tagline: string;
+  note: string;
+}
+
+export const GEMINI_LIVE_MODEL_OPTIONS: GeminiLiveModelOption[] = [
+  {
+    id: 'gemini-live-1',
+    label: 'Gemini Live 1',
+    shortLabel: 'Live 1',
+    tagline: 'Default · Reliable tool calls & Low thinking',
+    note: 'Production-grade voice agent with Low background thinking for accurate Homebox lookups, moves, and tagging across 70+ languages.',
+  },
+  {
+    id: 'gemini-live-duplex-1',
+    label: 'Gemini Live Duplex 1',
+    shortLabel: 'Duplex 1',
+    tagline: 'Preview · Simultaneous audio & vision',
+    note: 'Full-duplex model that listens, watches your 1 FPS camera, thinks, and speaks at the same time with natural barge-ins and active listening (English-optimized).',
+  },
+];
+
 export const GEMINI_MODEL_OPTIONS: GeminiModelOption[] = [
   {
     id: 'gemini-4-hydrogen',
@@ -269,6 +296,10 @@ const VALID_PRESETS: ReadonlySet<string> = new Set([
 ]);
 
 const VALID_VOICE_ENGINES: ReadonlySet<string> = new Set(['live', 'standard']);
+const VALID_LIVE_MODELS: ReadonlySet<string> = new Set([
+  'gemini-live-1',
+  'gemini-live-duplex-1',
+]);
 const VALID_PRINTER_BRANDS: ReadonlySet<string> = new Set(['niimbot']);
 const VALID_NIIMBOT_MODELS: ReadonlySet<string> = new Set([
   'B1',
@@ -406,6 +437,13 @@ function normalizeLiveVoice(raw?: string): string {
     : DEFAULT_LIVE_VOICE;
 }
 
+function normalizeLiveModel(raw?: string): LiveModelId {
+  const cleaned = (raw || '').trim().replace(/^models\//i, '');
+  return VALID_LIVE_MODELS.has(cleaned)
+    ? (cleaned as LiveModelId)
+    : DEFAULT_LIVE_MODEL;
+}
+
 export function loadSettings(): HomeboxSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -417,6 +455,7 @@ export function loadSettings(): HomeboxSettings {
         imageResizePreset: DEFAULT_IMAGE_RESIZE_PRESET,
         geminiModel: DEFAULT_GEMINI_MODEL,
         voiceEngine: DEFAULT_VOICE_ENGINE,
+        liveModel: DEFAULT_LIVE_MODEL,
         liveVoiceName: DEFAULT_LIVE_VOICE,
         browserVoiceURI: '',
         itemCreationInstructions: '',
@@ -442,6 +481,7 @@ export function loadSettings(): HomeboxSettings {
       imageResizePreset: preset,
       geminiModel: normalizeModelId(parsed.geminiModel),
       voiceEngine,
+      liveModel: normalizeLiveModel(parsed.liveModel),
       liveVoiceName: normalizeLiveVoice(parsed.liveVoiceName),
       browserVoiceURI: (parsed.browserVoiceURI || '').trim(),
       itemCreationInstructions:
@@ -462,6 +502,7 @@ export function loadSettings(): HomeboxSettings {
       imageResizePreset: DEFAULT_IMAGE_RESIZE_PRESET,
       geminiModel: DEFAULT_GEMINI_MODEL,
       voiceEngine: DEFAULT_VOICE_ENGINE,
+      liveModel: DEFAULT_LIVE_MODEL,
       liveVoiceName: DEFAULT_LIVE_VOICE,
       browserVoiceURI: '',
       itemCreationInstructions: '',
@@ -490,6 +531,7 @@ export function saveSettings(settings: HomeboxSettings): HomeboxSettings {
     imageResizePreset: preset,
     geminiModel: normalizeModelId(settings.geminiModel),
     voiceEngine,
+    liveModel: normalizeLiveModel(settings.liveModel),
     liveVoiceName: normalizeLiveVoice(settings.liveVoiceName),
     browserVoiceURI: (settings.browserVoiceURI || '').trim(),
     itemCreationInstructions: (settings.itemCreationInstructions || '').trim(),
@@ -611,6 +653,106 @@ export function recordItemViewed(itemId: string): Record<string, number> {
 }
 
 // ---------------------------------------------------------------------------
+// Inventory Sort & Filter Preferences
+// ---------------------------------------------------------------------------
+
+export type InventorySortField = 'name' | 'createdAt' | 'updatedAt' | 'recentlyViewed';
+export type InventorySortDirection = 'asc' | 'desc';
+export type InventoryPresenceFilter = 'all' | 'has' | 'missing';
+
+export interface InventoryFilterSortPreferences {
+  sortBy: InventorySortField;
+  sortDir: InventorySortDirection;
+  imageFilter: InventoryPresenceFilter;
+  assetIdFilter: InventoryPresenceFilter;
+  showLocations: boolean;
+  locationId: string;
+  labelId: string;
+}
+
+export const DEFAULT_INVENTORY_FILTER_SORT: InventoryFilterSortPreferences = {
+  sortBy: 'name',
+  sortDir: 'asc',
+  imageFilter: 'all',
+  assetIdFilter: 'all',
+  showLocations: false,
+  locationId: '',
+  labelId: '',
+};
+
+const INVENTORY_FILTER_SORT_STORAGE_KEY = 'homebox_pocket_inventory_filter_sort_v1';
+
+const VALID_INVENTORY_SORT_FIELDS: ReadonlySet<string> = new Set([
+  'name',
+  'createdAt',
+  'updatedAt',
+  'recentlyViewed',
+]);
+const VALID_INVENTORY_SORT_DIRS: ReadonlySet<string> = new Set(['asc', 'desc']);
+const VALID_INVENTORY_PRESENCE_FILTERS: ReadonlySet<string> = new Set([
+  'all',
+  'has',
+  'missing',
+]);
+
+export function normalizeInventoryFilterSort(
+  raw?: unknown,
+  fallback: InventoryFilterSortPreferences = DEFAULT_INVENTORY_FILTER_SORT
+): InventoryFilterSortPreferences {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...fallback };
+  }
+  const src = raw as Partial<InventoryFilterSortPreferences>;
+  return {
+    sortBy:
+      typeof src.sortBy === 'string' && VALID_INVENTORY_SORT_FIELDS.has(src.sortBy)
+        ? (src.sortBy as InventorySortField)
+        : fallback.sortBy,
+    sortDir:
+      typeof src.sortDir === 'string' && VALID_INVENTORY_SORT_DIRS.has(src.sortDir)
+        ? (src.sortDir as InventorySortDirection)
+        : fallback.sortDir,
+    imageFilter:
+      typeof src.imageFilter === 'string' && VALID_INVENTORY_PRESENCE_FILTERS.has(src.imageFilter)
+        ? (src.imageFilter as InventoryPresenceFilter)
+        : fallback.imageFilter,
+    assetIdFilter:
+      typeof src.assetIdFilter === 'string' &&
+      VALID_INVENTORY_PRESENCE_FILTERS.has(src.assetIdFilter)
+        ? (src.assetIdFilter as InventoryPresenceFilter)
+        : fallback.assetIdFilter,
+    showLocations:
+      typeof src.showLocations === 'boolean' ? src.showLocations : fallback.showLocations,
+    locationId: typeof src.locationId === 'string' ? src.locationId.trim() : fallback.locationId,
+    labelId: typeof src.labelId === 'string' ? src.labelId.trim() : fallback.labelId,
+  };
+}
+
+export function loadInventoryFilterSort(): InventoryFilterSortPreferences {
+  if (typeof window === 'undefined') return { ...DEFAULT_INVENTORY_FILTER_SORT };
+  try {
+    const raw = localStorage.getItem(INVENTORY_FILTER_SORT_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_INVENTORY_FILTER_SORT };
+    return normalizeInventoryFilterSort(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_INVENTORY_FILTER_SORT };
+  }
+}
+
+export function saveInventoryFilterSort(
+  patch: Partial<InventoryFilterSortPreferences>
+): InventoryFilterSortPreferences {
+  const current = loadInventoryFilterSort();
+  const next = normalizeInventoryFilterSort({ ...current, ...patch }, current);
+  try {
+    localStorage.setItem(INVENTORY_FILTER_SORT_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+  return next;
+}
+
+// ---------------------------------------------------------------------------
 // Settings Backup Export & Import
 // ---------------------------------------------------------------------------
 
@@ -627,6 +769,7 @@ export interface SettingsBackupPayload {
     imageResizePreset: ImageResizePreset;
     geminiModel: string;
     voiceEngine: VoiceEngine;
+    liveModel?: LiveModelId;
     liveVoiceName: string;
     browserVoiceURI: string;
     itemCreationInstructions: string;
@@ -638,6 +781,7 @@ export interface SettingsBackupPayload {
   };
   preferences: {
     inventoryViewMode?: 'list' | 'grid';
+    inventoryFilterSort?: InventoryFilterSortPreferences;
     recentSearches?: {
       inventory: string[];
       locations: string[];
@@ -675,6 +819,7 @@ export function buildSettingsBackup(
     voiceEngine: VALID_VOICE_ENGINES.has(settings.voiceEngine)
       ? settings.voiceEngine
       : DEFAULT_VOICE_ENGINE,
+    liveModel: normalizeLiveModel(settings.liveModel),
     liveVoiceName: normalizeLiveVoice(settings.liveVoiceName),
     browserVoiceURI: (settings.browserVoiceURI || '').trim(),
     itemCreationInstructions: (settings.itemCreationInstructions || '').trim(),
@@ -703,6 +848,7 @@ export function buildSettingsBackup(
     settings: baseSettings,
     preferences: {
       inventoryViewMode,
+      inventoryFilterSort: loadInventoryFilterSort(),
       recentSearches: {
         inventory: loadRecentSearches('inventory'),
         locations: loadRecentSearches('locations'),
@@ -761,6 +907,7 @@ export function parseAndRestoreSettingsBackup(
     'imageResizePreset',
     'geminiModel',
     'voiceEngine',
+    'liveModel',
     'liveVoiceName',
     'browserVoiceURI',
     'itemCreationInstructions',
@@ -834,6 +981,11 @@ export function parseAndRestoreSettingsBackup(
       ? normalizeModelId(rawSettings.geminiModel)
       : currentSettings.geminiModel;
 
+  const nextLiveModel =
+    typeof rawSettings.liveModel === 'string'
+      ? normalizeLiveModel(rawSettings.liveModel)
+      : normalizeLiveModel(currentSettings.liveModel);
+
   const nextLiveVoice =
     typeof rawSettings.liveVoiceName === 'string'
       ? normalizeLiveVoice(rawSettings.liveVoiceName)
@@ -873,6 +1025,7 @@ export function parseAndRestoreSettingsBackup(
   if (
     typeof rawSettings.geminiModel === 'string' ||
     typeof rawSettings.voiceEngine === 'string' ||
+    typeof rawSettings.liveModel === 'string' ||
     typeof rawSettings.liveVoiceName === 'string' ||
     typeof rawSettings.browserVoiceURI === 'string' ||
     typeof rawSettings.itemCreationInstructions === 'string' ||
@@ -892,6 +1045,7 @@ export function parseAndRestoreSettingsBackup(
     imageResizePreset: nextPreset,
     geminiModel: nextModel,
     voiceEngine: nextVoiceEngine,
+    liveModel: nextLiveModel,
     liveVoiceName: nextLiveVoice,
     browserVoiceURI: nextBrowserVoice,
     itemCreationInstructions: nextItemInstructions,
@@ -912,6 +1066,20 @@ export function parseAndRestoreSettingsBackup(
       try {
         localStorage.setItem(INVENTORY_VIEW_MODE_STORAGE_KEY, prefs.inventoryViewMode);
         restoredPreferences.push('view mode');
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (
+      prefs.inventoryFilterSort &&
+      typeof prefs.inventoryFilterSort === 'object' &&
+      !Array.isArray(prefs.inventoryFilterSort)
+    ) {
+      const normalized = normalizeInventoryFilterSort(prefs.inventoryFilterSort);
+      try {
+        localStorage.setItem(INVENTORY_FILTER_SORT_STORAGE_KEY, JSON.stringify(normalized));
+        restoredPreferences.push('sort & filter');
       } catch {
         // Ignore
       }

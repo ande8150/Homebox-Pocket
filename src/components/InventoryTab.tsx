@@ -32,9 +32,15 @@ import { getItems } from '../lib/homeboxApi';
 import {
   addRecentSearch,
   clearRecentSearches,
+  loadInventoryFilterSort,
   loadRecentlyViewedMap,
   loadRecentSearches,
+  recordItemViewed,
   removeRecentSearch,
+  saveInventoryFilterSort,
+  type InventoryPresenceFilter,
+  type InventorySortDirection,
+  type InventorySortField,
 } from '../lib/storage';
 import {
   collectDescendantLocationIds,
@@ -47,9 +53,9 @@ import type { BulkActionMode } from './BulkActionSheet';
 import { RecentSearchesPopover } from './RecentSearchesPopover';
 import { useBackHandler } from '../hooks/useBackNavigation';
 
-type SortField = 'name' | 'createdAt' | 'updatedAt' | 'recentlyViewed';
-type SortDirection = 'asc' | 'desc';
-type PresenceFilter = 'all' | 'has' | 'missing';
+type SortField = InventorySortField;
+type SortDirection = InventorySortDirection;
+type PresenceFilter = InventoryPresenceFilter;
 type InventoryViewMode = 'list' | 'grid';
 
 const VIEW_MODE_STORAGE_KEY = 'homebox_pocket_inventory_view_mode_v1';
@@ -142,14 +148,35 @@ export function InventoryTab({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const lastSessionSavedTermRef = useRef<string | undefined>(undefined);
 
-  // Filter & Sort states
-  const [selectedLocationId, setSelectedLocationId] = useState('');
-  const [imageFilter, setImageFilter] = useState<PresenceFilter>('all');
-  const [assetIdFilter, setAssetIdFilter] = useState<PresenceFilter>('all');
-  const [sortBy, setSortBy] = useState<SortField>('name');
-  const [sortDir, setSortDir] = useState<SortDirection>('asc');
+  // Filter & Sort states (restored from last session)
+  const initialFilterSort = useMemo(() => loadInventoryFilterSort(), []);
+  const [selectedLocationId, setSelectedLocationId] = useState(initialFilterSort.locationId);
+  const [imageFilter, setImageFilter] = useState<PresenceFilter>(initialFilterSort.imageFilter);
+  const [assetIdFilter, setAssetIdFilter] = useState<PresenceFilter>(
+    initialFilterSort.assetIdFilter
+  );
+  const [showLocations, setShowLocations] = useState<boolean>(initialFilterSort.showLocations);
+  const [sortBy, setSortBy] = useState<SortField>(initialFilterSort.sortBy);
+  const [sortDir, setSortDir] = useState<SortDirection>(initialFilterSort.sortDir);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [viewMode, setViewMode] = useState<InventoryViewMode>(() => loadSavedViewMode());
+
+  useEffect(() => {
+    saveInventoryFilterSort({
+      locationId: selectedLocationId,
+      imageFilter,
+      assetIdFilter,
+      showLocations,
+      sortBy,
+      sortDir,
+    });
+  }, [selectedLocationId, imageFilter, assetIdFilter, showLocations, sortBy, sortDir]);
+
+  useEffect(() => {
+    if (!showLocations) {
+      setSelectedLocationIds([]);
+    }
+  }, [showLocations]);
 
   const handleChangeViewMode = (nextMode: InventoryViewMode) => {
     setViewMode(nextMode);
@@ -183,6 +210,23 @@ export function InventoryTab({
 
   const isSignedIn = Boolean(settings.serverUrl.trim() && settings.apiToken.trim());
   const flatLabels = useMemo(() => flattenLabelTree(labelTree), [labelTree]);
+
+  // Clear a restored location or tag filter if that location/tag no longer exists on the server
+  useEffect(() => {
+    if (selectedLocationId && locations.length > 0) {
+      if (!locations.some((loc) => loc.id === selectedLocationId)) {
+        setSelectedLocationId('');
+      }
+    }
+  }, [selectedLocationId, locations]);
+
+  useEffect(() => {
+    if (selectedLabelId && flatLabels.length > 0) {
+      if (!flatLabels.some((lbl) => lbl.id === selectedLabelId)) {
+        onChangeSelectedLabelId('');
+      }
+    }
+  }, [selectedLabelId, flatLabels, onChangeSelectedLabelId]);
 
   const recentlyViewedMap = useMemo(
     () => loadRecentlyViewedMap(),
@@ -258,6 +302,7 @@ export function InventoryTab({
       q: debouncedQuery,
       locationIds: filteredLocationIds.length > 0 ? filteredLocationIds : undefined,
       includeSubLocations: filteredLocationIds.length > 0,
+      includeLocations: showLocations,
       labelId: selectedLabelId || undefined,
       pageSize: 500,
     })
@@ -282,6 +327,7 @@ export function InventoryTab({
     settings.apiToken,
     debouncedQuery,
     filteredLocationIdsKey,
+    showLocations,
     selectedLabelId,
     refreshNonce,
     manualReload,
@@ -329,18 +375,17 @@ export function InventoryTab({
     });
   }, [items, imageFilter, assetIdFilter, sortBy, sortDir, recentlyViewedMap]);
 
-  // Unified search: match locations / totes alongside items when typing in search bar
-  const matchingLocations = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return [];
-    return locations
-      .filter(
-        (loc) =>
-          loc.name.toLowerCase().includes(q) ||
-          (loc.description || '').toLowerCase().includes(q)
-      )
-      .slice(0, 6);
-  }, [query, locations]);
+  // Locations are either excluded (showLocations = false) or returned inline inside visibleItems (showLocations = true)
+  const matchingLocations: HomeboxLocationSummary[] = [];
+
+  const visibleItemEntries = useMemo(
+    () => visibleItems.filter((it) => !it.isLocation),
+    [visibleItems]
+  );
+  const visibleLocationEntries = useMemo(
+    () => visibleItems.filter((it) => Boolean(it.isLocation)),
+    [visibleItems]
+  );
 
   const activeLocationName = locations.find((l) => l.id === selectedLocationId)?.name;
   const activeLabelName = flatLabels.find((l) => l.id === selectedLabelId)?.name;
@@ -349,7 +394,8 @@ export function InventoryTab({
     (selectedLocationId ? 1 : 0) +
     (selectedLabelId ? 1 : 0) +
     (imageFilter !== 'all' ? 1 : 0) +
-    (assetIdFilter !== 'all' ? 1 : 0);
+    (assetIdFilter !== 'all' ? 1 : 0) +
+    (showLocations ? 1 : 0);
   const hasAnyFilter = Boolean(query.trim() || activeFilterCount > 0 || isCustomSort);
   const activeSortMeta = SORT_OPTIONS.find((opt) => opt.id === sortBy) || SORT_OPTIONS[0];
 
@@ -358,6 +404,7 @@ export function InventoryTab({
     onChangeSelectedLabelId('');
     setImageFilter('all');
     setAssetIdFilter('all');
+    setShowLocations(false);
     setSortBy('name');
     setSortDir('asc');
   };
@@ -379,6 +426,11 @@ export function InventoryTab({
     setSelectedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
   };
 
+  const handleLongPressSelectLocation = (id: string) => {
+    setSelectionMode(true);
+    setSelectedLocationIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  };
+
   const exitSelectionMode = () => {
     setSelectionMode(false);
     setSelectedIds([]);
@@ -389,7 +441,8 @@ export function InventoryTab({
   const totalSelectedCount = selectedIds.length + selectedLocationIds.length;
   const allVisibleSelected =
     totalSelectableCount > 0 &&
-    visibleItems.every((it) => selectedIds.includes(it.id)) &&
+    visibleItemEntries.every((it) => selectedIds.includes(it.id)) &&
+    visibleLocationEntries.every((loc) => selectedLocationIds.includes(loc.id)) &&
     matchingLocations.every((loc) => selectedLocationIds.includes(loc.id));
 
   const handleToggleSelectAll = () => {
@@ -397,8 +450,11 @@ export function InventoryTab({
       setSelectedIds([]);
       setSelectedLocationIds([]);
     } else {
-      setSelectedIds(visibleItems.map((it) => it.id));
-      setSelectedLocationIds(matchingLocations.map((loc) => loc.id));
+      setSelectedIds(visibleItemEntries.map((it) => it.id));
+      setSelectedLocationIds([
+        ...visibleLocationEntries.map((loc) => loc.id),
+        ...matchingLocations.map((loc) => loc.id),
+      ]);
     }
   };
 
@@ -425,6 +481,7 @@ export function InventoryTab({
     if (query.trim()) {
       commitRecentSearch(query, true);
     }
+    recordItemViewed(locationId);
     setRecentOpen(false);
     onNavigateToLocation(locationId);
   };
@@ -459,6 +516,8 @@ export function InventoryTab({
           <span className="font-mono tabular-nums text-[#CBD2DF]">
             {loading
               ? 'Loading...'
+              : showLocations
+              ? `${visibleItems.length} result${visibleItems.length === 1 ? '' : 's'}`
               : `${visibleItems.length} item${visibleItems.length === 1 ? '' : 's'}`}
           </span>
           <span aria-hidden="true">·</span>
@@ -484,6 +543,12 @@ export function InventoryTab({
               {activeSortMeta.shortLabel} {sortDir === 'asc' ? '↑' : '↓'}
             </span>
           </button>
+          {showLocations && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-sky-300">Locations Shown</span>
+            </>
+          )}
           {imageFilter !== 'all' && (
             <>
               <span aria-hidden="true">·</span>
@@ -755,20 +820,29 @@ export function InventoryTab({
               : 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3'
           }
         >
-          {visibleItems.map((item) => (
-            <ItemCard
-              key={item.id}
-              item={item}
-              settings={settings}
-              locationAncestorMap={locationAncestorMap}
-              variant={viewMode}
-              onSelect={handleSelectItemWithHistory}
-              selectionMode={selectionMode}
-              isSelected={selectedIds.includes(item.id)}
-              onToggleSelect={toggleSelectId}
-              onLongPressSelect={handleLongPressSelect}
-            />
-          ))}
+          {visibleItems.map((item) => {
+            const isLoc = Boolean(item.isLocation);
+            return (
+              <ItemCard
+                key={item.id}
+                item={item}
+                settings={settings}
+                locationAncestorMap={locationAncestorMap}
+                variant={viewMode}
+                onSelect={
+                  isLoc ? handleNavigateLocationWithHistory : handleSelectItemWithHistory
+                }
+                selectionMode={selectionMode}
+                isSelected={
+                  isLoc ? selectedLocationIds.includes(item.id) : selectedIds.includes(item.id)
+                }
+                onToggleSelect={isLoc ? toggleSelectLocationId : toggleSelectId}
+                onLongPressSelect={
+                  isLoc ? handleLongPressSelectLocation : handleLongPressSelect
+                }
+              />
+            );
+          })}
         </div>
       )}
 
@@ -1096,6 +1170,37 @@ export function InventoryTab({
                   >
                     <ArrowDownWideNarrow size={15} />
                     <span>Descending</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Locations in Results Toggle */}
+              <div className="space-y-1.5">
+                <span className="block text-xs font-medium text-[#9AA2B1]">
+                  Locations in Results
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowLocations(false)}
+                    className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
+                      !showLocations
+                        ? 'bg-amber-500/15 border-amber-500/55 text-amber-200'
+                        : 'bg-[#0B0D10] border-white/[0.08] text-[#CBD2DF] hover:border-white/20'
+                    }`}
+                  >
+                    Hide Locations
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowLocations(true)}
+                    className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
+                      showLocations
+                        ? 'bg-amber-500/15 border-amber-500/55 text-amber-200'
+                        : 'bg-[#0B0D10] border-white/[0.08] text-[#CBD2DF] hover:border-white/20'
+                    }`}
+                  >
+                    Show Locations
                   </button>
                 </div>
               </div>

@@ -9,6 +9,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileText,
   Image as ImageIcon,
   Info,
   Layers,
@@ -53,6 +54,7 @@ interface SettingsTabProps {
   onOpenEntityTypes: () => void;
   onOpenAISettings: () => void;
   onOpenPrinterSettings: () => void;
+  onOpenInventoryReport: () => void;
   onOpenVoice: () => void;
 }
 
@@ -65,6 +67,7 @@ export function SettingsTab({
   onOpenEntityTypes,
   onOpenAISettings,
   onOpenPrinterSettings,
+  onOpenInventoryReport,
   onOpenVoice,
 }: SettingsTabProps) {
   const [serverUrl, setServerUrl] = useState(settings.serverUrl || DEFAULT_SERVER_URL);
@@ -101,7 +104,11 @@ export function SettingsTab({
     settings.geminiModel;
   const voiceSummaryLabel =
     settings.voiceEngine === 'live'
-      ? `Gemini Live (${settings.liveVoiceName || DEFAULT_LIVE_VOICE})`
+      ? `${
+          settings.liveModel === 'gemini-live-duplex-1'
+            ? 'Gemini Live Duplex 1'
+            : 'Gemini Live 1'
+        } (${settings.liveVoiceName || DEFAULT_LIVE_VOICE})`
       : 'Browser Speech';
   const printerModelLabel =
     NIIMBOT_MODEL_OPTIONS.find((m) => m.id === settings.printer.model)?.label.replace(
@@ -586,6 +593,30 @@ export function SettingsTab({
               >
                 {printerConnectionLabel}
               </span>
+            </div>
+          </div>
+          <ChevronRight size={18} className="text-[#8E96A4] shrink-0" />
+        </button>
+      </section>
+
+      {/* Inventory Report Generator */}
+      <section className="rounded-3xl bg-[#14171D] border border-white/[0.08] p-5 sm:p-6 space-y-3">
+        <button
+          type="button"
+          onClick={onOpenInventoryReport}
+          className="w-full min-h-[56px] flex items-center gap-3.5 text-left group"
+        >
+          <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/25 flex items-center justify-center text-amber-400 shrink-0">
+            <FileText size={20} />
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="text-base font-bold text-[#F3F5F8] group-hover:text-amber-300 transition-colors">
+              Inventory Report Generator
+            </div>
+            <div className="text-xs text-[#8E96A4] mt-0.5 truncate">
+              {isSignedIn
+                ? 'Export full CSV spreadsheets or card-based PDF catalogs with photos'
+                : 'Sign in to Homebox to filter and export inventory reports'}
             </div>
           </div>
           <ChevronRight size={18} className="text-[#8E96A4] shrink-0" />

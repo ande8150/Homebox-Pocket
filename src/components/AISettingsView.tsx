@@ -11,10 +11,12 @@ import {
   Square,
   Volume2,
 } from 'lucide-react';
-import type { HomeboxSettings, VoiceEngine } from '../types/homebox';
+import type { HomeboxSettings, LiveModelId, VoiceEngine } from '../types/homebox';
 import {
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_LIVE_MODEL,
   DEFAULT_LIVE_VOICE,
+  GEMINI_LIVE_MODEL_OPTIONS,
   GEMINI_LIVE_VOICE_OPTIONS,
   GEMINI_MODEL_OPTIONS,
 } from '../lib/storage';
@@ -215,6 +217,13 @@ export function AISettingsView({
     });
   };
 
+  const handleLiveModelChange = (liveModel: LiveModelId) => {
+    onSaveSettings({
+      ...settings,
+      liveModel,
+    });
+  };
+
   const handleLiveVoiceChange = (voiceName: string) => {
     stopVoicePreview();
     setPreviewError(null);
@@ -373,7 +382,42 @@ export function AISettingsView({
           </div>
 
           {settings.voiceEngine === 'live' ? (
-            <div className="space-y-3">
+            <div className="space-y-4">
+              <div>
+                <div className="block text-xs font-medium text-[#9AA2B1] mb-1.5">
+                  Gemini Live Model
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {GEMINI_LIVE_MODEL_OPTIONS.map((opt) => {
+                    const active = (settings.liveModel || DEFAULT_LIVE_MODEL) === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleLiveModelChange(opt.id)}
+                        className={`min-h-[64px] px-3.5 py-2.5 rounded-xl border text-left transition-colors ${
+                          active
+                            ? 'bg-amber-500/15 border-amber-500/60 text-amber-200'
+                            : 'bg-[#0B0D10] border-white/[0.08] text-[#CBD2DF] hover:border-white/20'
+                        }`}
+                      >
+                        <div className="text-sm font-semibold">{opt.label}</div>
+                        <div className="text-[11px] text-[#8E96A4] mt-0.5">
+                          {opt.tagline}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-2 text-xs text-[#7D8596] leading-relaxed">
+                  {
+                    GEMINI_LIVE_MODEL_OPTIONS.find(
+                      (m) => m.id === (settings.liveModel || DEFAULT_LIVE_MODEL)
+                    )?.note
+                  }
+                </p>
+              </div>
+
               <div>
                 <label
                   htmlFor="live-voice-select"

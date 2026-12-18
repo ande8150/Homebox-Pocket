@@ -19,6 +19,7 @@ import {
   Pencil,
   Plus,
   Printer,
+  QrCode,
   RefreshCw,
   Search,
   Tag,
@@ -66,6 +67,7 @@ interface LocationsTabProps {
   refreshNonce: number;
   onRefreshGlobal: () => void;
   onSelectItem: (itemId: string) => void;
+  onOpenScanner: () => void;
   onGoToSettings: () => void;
   onOpenAddModal: (defaultLocationId?: string) => void;
   onOpenBulkCreate: (location: { id: string; name: string; path: string }) => void;
@@ -115,6 +117,7 @@ export function LocationsTab({
   refreshNonce,
   onRefreshGlobal,
   onSelectItem,
+  onOpenScanner,
   onGoToSettings,
   onOpenAddModal,
   onOpenBulkCreate,
@@ -1075,150 +1078,167 @@ export function LocationsTab({
               </div>
             </div>
           ) : (
-            <div className="flex items-center gap-2">
-              {activeLocationId && (
-                <button
-                  type="button"
-                  onClick={() => onSelectLocationId(null)}
-                  aria-label="Back to locations tree"
-                  className="lg:hidden min-w-[44px] min-h-[44px] rounded-xl bg-[#1C2028] border border-white/[0.07] text-[#E5E9F0] flex items-center justify-center shrink-0"
-                >
-                  <ArrowLeft size={18} />
-                </button>
-              )}
+            <div className="space-y-2">
+              {/* Row 1: Search (or Back on mobile location view) + Primary Voice Button */}
+              <div className="flex items-center gap-2">
+                {activeLocationId && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectLocationId(null)}
+                    aria-label="Back to locations tree"
+                    className="lg:hidden flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#0B0D10] hover:bg-[#1C2028] border border-white/[0.07] text-[#E5E9F0] text-sm font-medium flex items-center gap-2 transition-colors"
+                  >
+                    <ArrowLeft size={17} className="text-amber-400 shrink-0" />
+                    <span className="truncate">All Locations</span>
+                  </button>
+                )}
 
-              {/* Bottom Search Bar for Locations / Totes (with Last 5 Recent Searches) */}
-              <div
-                ref={searchContainerRef}
-                className={`relative flex-1 min-w-0 ${activeLocationId ? 'hidden lg:block' : 'block'}`}
-              >
-                <RecentSearchesPopover
-                  open={recentOpen}
-                  searches={recentSearches}
-                  onSelect={(term) => {
-                    setSearchQuery(term);
-                    commitRecentSearch(term, false);
-                    setRecentOpen(false);
-                    searchInputRef.current?.blur();
-                  }}
-                  onRemove={(term) => {
-                    setRecentSearches(removeRecentSearch('locations', term));
-                  }}
-                  onClearAll={() => {
-                    setRecentSearches(clearRecentSearches('locations'));
-                    setRecentOpen(false);
-                  }}
-                />
-                <form
-                  action="."
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (searchQuery.trim()) {
-                      commitRecentSearch(searchQuery, true);
-                    }
-                    setRecentOpen(false);
-                    searchInputRef.current?.blur();
-                    if (document.activeElement instanceof HTMLElement) {
-                      document.activeElement.blur();
-                    }
-                  }}
+                {/* Bottom Search Bar for Locations / Totes (with Last 5 Recent Searches) */}
+                <div
+                  ref={searchContainerRef}
+                  className={`relative flex-1 min-w-0 ${activeLocationId ? 'hidden lg:block' : 'block'}`}
                 >
-                  <Search
-                    size={16}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-[#7D8596] pointer-events-none"
+                  <RecentSearchesPopover
+                    open={recentOpen}
+                    searches={recentSearches}
+                    onSelect={(term) => {
+                      setSearchQuery(term);
+                      commitRecentSearch(term, false);
+                      setRecentOpen(false);
+                      searchInputRef.current?.blur();
+                    }}
+                    onRemove={(term) => {
+                      setRecentSearches(removeRecentSearch('locations', term));
+                    }}
+                    onClearAll={() => {
+                      setRecentSearches(clearRecentSearches('locations'));
+                      setRecentOpen(false);
+                    }}
                   />
-                  <input
-                    ref={searchInputRef}
-                    type="search"
-                    enterKeyHint="search"
-                    value={searchQuery}
-                    onFocus={() => {
-                      lastSessionSavedTermRef.current = undefined;
-                      setRecentSearches(loadRecentSearches('locations'));
-                      setRecentOpen(true);
-                    }}
-                    onClick={() => {
-                      setRecentSearches(loadRecentSearches('locations'));
-                      setRecentOpen(true);
-                    }}
-                    onBlur={() => {
+                  <form
+                    action="."
+                    onSubmit={(e) => {
+                      e.preventDefault();
                       if (searchQuery.trim()) {
                         commitRecentSearch(searchQuery, true);
                       }
-                      lastSessionSavedTermRef.current = undefined;
+                      setRecentOpen(false);
+                      searchInputRef.current?.blur();
+                      if (document.activeElement instanceof HTMLElement) {
+                        document.activeElement.blur();
+                      }
                     }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === 'Search') {
-                        e.preventDefault();
+                  >
+                    <Search
+                      size={16}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-[#7D8596] pointer-events-none"
+                    />
+                    <input
+                      ref={searchInputRef}
+                      type="search"
+                      enterKeyHint="search"
+                      value={searchQuery}
+                      onFocus={() => {
+                        lastSessionSavedTermRef.current = undefined;
+                        setRecentSearches(loadRecentSearches('locations'));
+                        setRecentOpen(true);
+                      }}
+                      onClick={() => {
+                        setRecentSearches(loadRecentSearches('locations'));
+                        setRecentOpen(true);
+                      }}
+                      onBlur={() => {
                         if (searchQuery.trim()) {
                           commitRecentSearch(searchQuery, true);
                         }
-                        setRecentOpen(false);
-                        e.currentTarget.blur();
-                      } else if (e.key === 'Escape') {
-                        setRecentOpen(false);
-                        e.currentTarget.blur();
-                      }
-                    }}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Find a location or tote..."
-                    aria-label="Search locations and totes"
-                    className="w-full min-h-[44px] pl-9 pr-8 rounded-xl bg-[#0B0D10] border border-white/[0.07] text-sm text-[#F3F5F8] placeholder:text-[#6B7280] focus:outline-none focus:border-amber-500/60"
-                  />
-                </form>
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    aria-label="Clear location search"
-                    className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center text-[#8E96A4] hover:text-white"
-                  >
-                    <X size={15} />
-                  </button>
-                )}
-              </div>
+                        lastSessionSavedTermRef.current = undefined;
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === 'Search') {
+                          e.preventDefault();
+                          if (searchQuery.trim()) {
+                            commitRecentSearch(searchQuery, true);
+                          }
+                          setRecentOpen(false);
+                          e.currentTarget.blur();
+                        } else if (e.key === 'Escape') {
+                          setRecentOpen(false);
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Find a location or tote..."
+                      aria-label="Search locations and totes"
+                      className="w-full min-h-[44px] pl-9 pr-8 rounded-xl bg-[#0B0D10] border border-white/[0.07] text-sm text-[#F3F5F8] placeholder:text-[#6B7280] focus:outline-none focus:border-amber-500/60"
+                    />
+                  </form>
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear location search"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center text-[#8E96A4] hover:text-white"
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                </div>
 
-              {activeLocationId && (
                 <button
                   type="button"
-                  onClick={() => {
-                    exitLocationSelectionMode();
-                    setSelectionMode(true);
-                  }}
-                  disabled={locationItems.length === 0 && directSubLocations.length === 0}
-                  className="flex-1 lg:flex-none min-h-[44px] px-3.5 rounded-xl bg-[#1C2028] border border-white/[0.07] text-[#E5E9F0] text-xs font-medium flex items-center justify-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
+                  onClick={onOpenVoice}
+                  aria-label="Open Voice Assistant"
+                  className="min-w-[44px] min-h-[44px] rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0B0D10] flex items-center justify-center shrink-0 transition-colors"
                 >
-                  <CheckSquare size={15} />
-                  <span>Select</span>
+                  <Mic size={19} strokeWidth={2.2} />
                 </button>
-              )}
+              </div>
 
-              <button
-                type="button"
-                onClick={onRefreshGlobal}
-                aria-label="Refresh locations"
-                className="min-w-[44px] min-h-[44px] rounded-xl bg-[#1C2028] border border-white/[0.07] text-[#9AA2B1] hover:text-white flex items-center justify-center shrink-0"
-              >
-                <RefreshCw size={16} className={loadingTree || loadingItems ? 'animate-spin' : ''} />
-              </button>
+              {/* Row 2: Compact Bottom Action Buttons */}
+              <div className={`grid gap-1.5 ${activeLocationId ? 'grid-cols-4' : 'grid-cols-3'}`}>
+                <button
+                  type="button"
+                  onClick={onOpenScanner}
+                  className="min-h-[40px] px-2 rounded-xl bg-[#1C2028] border border-white/[0.06] text-[#CBD2DF] hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <QrCode size={14} className="text-amber-400" />
+                  <span>Scan</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => onOpenAddModal(activeLocationId || undefined)}
-                className="min-h-[44px] px-3.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap shrink-0"
-              >
-                <Plus size={16} strokeWidth={2.4} />
-                <span>Add</span>
-              </button>
+                {activeLocationId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      exitLocationSelectionMode();
+                      setSelectionMode(true);
+                    }}
+                    disabled={locationItems.length === 0 && directSubLocations.length === 0}
+                    className="min-h-[40px] px-2 rounded-xl bg-[#1C2028] border border-white/[0.06] text-[#CBD2DF] hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <CheckSquare size={14} />
+                    <span>Select</span>
+                  </button>
+                )}
 
-              <button
-                type="button"
-                onClick={onOpenVoice}
-                aria-label="Open Voice Assistant"
-                className="min-w-[44px] min-h-[44px] rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0B0D10] flex items-center justify-center shrink-0"
-              >
-                <Mic size={19} strokeWidth={2.2} />
-              </button>
+                <button
+                  type="button"
+                  onClick={onRefreshGlobal}
+                  aria-label="Refresh locations"
+                  className="min-h-[40px] px-2 rounded-xl bg-[#1C2028] border border-white/[0.06] text-[#CBD2DF] hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <RefreshCw size={14} className={loadingTree || loadingItems ? 'animate-spin' : ''} />
+                  <span>Sync</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenAddModal(activeLocationId || undefined)}
+                  className="min-h-[40px] px-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
+                >
+                  <Plus size={15} strokeWidth={2.4} />
+                  <span>Add</span>
+                </button>
+              </div>
             </div>
           )}
         </div>

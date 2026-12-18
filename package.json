@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.18.2",
+  "version": "1.20.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -12,7 +12,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@google/genai": "^3.7.0",
+    "@google/genai": "^3.11.1",
     "@mmote/niimbluelib": "^0.50.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/multer": "^2.3.0",
@@ -22,6 +22,7 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "html5-qrcode": "^2.3.8",
+    "jspdf": "^4.2.1",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",

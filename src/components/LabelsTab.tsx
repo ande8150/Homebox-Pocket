@@ -8,6 +8,7 @@ import {
   Loader2,
   Mic,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
   Tag,
@@ -30,6 +31,7 @@ interface LabelsTabProps {
   loading: boolean;
   onRefresh: () => void;
   onSelectLabel: (labelId: string) => void;
+  onOpenScanner: () => void;
   onGoToSettings: () => void;
   onOpenVoice: () => void;
 }
@@ -94,6 +96,7 @@ export function LabelsTab({
   loading,
   onRefresh,
   onSelectLabel,
+  onOpenScanner,
   onGoToSettings,
   onOpenVoice,
 }: LabelsTabProps) {
@@ -484,80 +487,96 @@ export function LabelsTab({
 
       {/* Bottom Thumb-Zone Search & Action Dock */}
       <div className="fixed bottom-[64px] left-0 right-0 z-30 px-3 pb-2 pointer-events-none">
-        <div className="max-w-3xl mx-auto pointer-events-auto rounded-2xl bg-[#14171D]/95 backdrop-blur-md border border-white/[0.1] shadow-2xl p-2 flex items-center gap-2">
-          <form
-            action="."
-            onSubmit={(e) => {
-              e.preventDefault();
-              searchInputRef.current?.blur();
-              if (document.activeElement instanceof HTMLElement) {
-                document.activeElement.blur();
-              }
-            }}
-            className="relative flex-1 min-w-0"
-          >
-            <Search
-              size={16}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-[#7D8596] pointer-events-none"
-            />
-            <input
-              ref={searchInputRef}
-              type="search"
-              enterKeyHint="search"
-              value={searchQuery}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === 'Search' || e.key === 'Escape') {
-                  e.preventDefault();
-                  e.currentTarget.blur();
+        <div className="max-w-3xl mx-auto pointer-events-auto rounded-2xl bg-[#14171D]/95 backdrop-blur-md border border-white/[0.1] shadow-2xl p-2 space-y-2">
+          {/* Row 1: Search + Primary Voice Button */}
+          <div className="flex items-center gap-2">
+            <form
+              action="."
+              onSubmit={(e) => {
+                e.preventDefault();
+                searchInputRef.current?.blur();
+                if (document.activeElement instanceof HTMLElement) {
+                  document.activeElement.blur();
                 }
               }}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search tags..."
-              aria-label="Search tags"
-              className="w-full min-h-[44px] pl-9 pr-8 rounded-xl bg-[#0B0D10] border border-white/[0.07] text-sm text-[#F3F5F8] placeholder:text-[#6B7280] focus:outline-none focus:border-amber-500/60"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear tag search"
-                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center text-[#8E96A4] hover:text-white"
-              >
-                <X size={15} />
-              </button>
-            )}
-          </form>
+              className="relative flex-1 min-w-0"
+            >
+              <Search
+                size={16}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#7D8596] pointer-events-none"
+              />
+              <input
+                ref={searchInputRef}
+                type="search"
+                enterKeyHint="search"
+                value={searchQuery}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === 'Search' || e.key === 'Escape') {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search tags..."
+                aria-label="Search tags"
+                className="w-full min-h-[44px] pl-9 pr-8 rounded-xl bg-[#0B0D10] border border-white/[0.07] text-sm text-[#F3F5F8] placeholder:text-[#6B7280] focus:outline-none focus:border-amber-500/60"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear tag search"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center text-[#8E96A4] hover:text-white"
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </form>
 
-          <button
-            type="button"
-            onClick={onRefresh}
-            aria-label="Refresh tags"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-[#1C2028] border border-white/[0.07] text-[#9AA2B1] hover:text-white flex items-center justify-center shrink-0"
-          >
-            <RefreshCw size={17} className={loading ? 'animate-spin' : ''} />
-          </button>
+            <button
+              type="button"
+              onClick={onOpenVoice}
+              aria-label="Open Voice Assistant"
+              className="min-w-[44px] min-h-[44px] rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0B0D10] flex items-center justify-center shrink-0 transition-colors"
+            >
+              <Mic size={19} strokeWidth={2.2} />
+            </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setFormError(null);
-              setCreateOpen(true);
-            }}
-            aria-label="Create new tag"
-            className="min-h-[44px] px-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0B0D10] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <Plus size={17} strokeWidth={2.4} />
-            <span>New</span>
-          </button>
+          {/* Row 2: Compact Bottom Action Buttons */}
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenScanner}
+              className="min-h-[40px] px-2 rounded-xl bg-[#1C2028] border border-white/[0.06] text-[#CBD2DF] hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              <QrCode size={14} className="text-amber-400" />
+              <span>Scan</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={onOpenVoice}
-            aria-label="Open Voice Assistant"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-400 hover:bg-amber-500/25 flex items-center justify-center shrink-0"
-          >
-            <Mic size={19} />
-          </button>
+            <button
+              type="button"
+              onClick={onRefresh}
+              aria-label="Refresh tags"
+              className="min-h-[40px] px-2 rounded-xl bg-[#1C2028] border border-white/[0.06] text-[#CBD2DF] hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+              <span>Sync</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setFormError(null);
+                setCreateOpen(true);
+              }}
+              aria-label="Create new tag"
+              className="min-h-[40px] px-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 text-xs font-semibold flex items-center justify-center gap-1 whitespace-nowrap"
+            >
+              <Plus size={15} strokeWidth={2.4} />
+              <span>New</span>
+            </button>
+          </div>
         </div>
       </div>
 

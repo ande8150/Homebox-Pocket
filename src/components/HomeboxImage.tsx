@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Package } from 'lucide-react';
+import { Box, Folder, Package } from 'lucide-react';
 import type { HomeboxSettings } from '../types/homebox';
 import { fetchAttachmentBlobUrl } from '../lib/homeboxApi';
 
@@ -11,6 +11,7 @@ interface HomeboxImageProps {
   className?: string;
   iconSize?: number;
   borderless?: boolean;
+  fallbackKind?: 'item' | 'location' | 'tote';
 }
 
 export function HomeboxImage({
@@ -21,6 +22,7 @@ export function HomeboxImage({
   className = 'w-16 h-16 rounded-xl',
   iconSize = 22,
   borderless = false,
+  fallbackKind = 'item',
 }: HomeboxImageProps) {
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -52,12 +54,21 @@ export function HomeboxImage({
   const borderClass = borderless ? '' : 'border border-white/[0.06]';
 
   if (!src || failed) {
+    const isContainer = fallbackKind === 'location' || fallbackKind === 'tote';
     return (
       <div
-        className={`${className} flex items-center justify-center bg-[#1C2028] ${borderClass} text-[#6B7280] shrink-0`}
+        className={`${className} flex items-center justify-center bg-[#1C2028] ${borderClass} ${
+          isContainer ? 'text-sky-400/80' : 'text-[#6B7280]'
+        } shrink-0`}
         aria-label={alt}
       >
-        <Package size={iconSize} strokeWidth={1.75} />
+        {fallbackKind === 'tote' ? (
+          <Box size={iconSize} strokeWidth={1.75} />
+        ) : fallbackKind === 'location' ? (
+          <Folder size={iconSize} strokeWidth={1.75} />
+        ) : (
+          <Package size={iconSize} strokeWidth={1.75} />
+        )}
       </div>
     );
   }

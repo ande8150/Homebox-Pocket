@@ -42,7 +42,7 @@ import {
   encodeImageFileForAssistant,
   parseHomeboxQrCode,
 } from '../lib/qrDecoder';
-import { DEFAULT_LIVE_VOICE } from '../lib/storage';
+import { DEFAULT_LIVE_MODEL, DEFAULT_LIVE_VOICE } from '../lib/storage';
 import { ItemCard } from './ItemCard';
 
 interface SpeechRecognitionAlternativeLike {
@@ -248,6 +248,9 @@ export function VoiceAssistantDrawer({
   const [lastInputSource, setLastInputSource] = useState<'voice' | 'text'>('voice');
 
   const isLiveMode = settings.voiceEngine === 'live';
+  const liveModel = settings.liveModel || DEFAULT_LIVE_MODEL;
+  const isDuplexModel = liveModel === 'gemini-live-duplex-1';
+  const liveModelLabel = isDuplexModel ? 'Gemini Live Duplex 1' : 'Gemini Live 1';
   const liveVoiceName = settings.liveVoiceName || DEFAULT_LIVE_VOICE;
 
   useEffect(() => {
@@ -890,7 +893,7 @@ export function VoiceAssistantDrawer({
     return () => {
       stopAllVoiceActivity();
     };
-  }, [open, settings.voiceEngine]);
+  }, [open, settings.voiceEngine, settings.liveModel]);
 
   const handleToggleOrb = () => {
     if (isLiveMode) {
@@ -1038,14 +1041,18 @@ export function VoiceAssistantDrawer({
   const orbStatusLabel = (() => {
     if (processingText) return 'Checking Homebox inventory...';
     if (isLiveMode) {
-      if (livePhase === 'connecting') return `Connecting Gemini Live (${liveVoiceName})...`;
+      if (livePhase === 'connecting') return `Connecting ${liveModelLabel} (${liveVoiceName})...`;
       if (livePhase === 'thinking') return 'Checking Homebox inventory...';
       if (livePhase === 'speaking') return `${liveVoiceName} is speaking — talk anytime to interrupt`;
-      if (livePhase === 'listening') return `Live with ${liveVoiceName} — speak naturally`;
+      if (livePhase === 'listening') {
+        return isDuplexModel
+          ? `Duplex with ${liveVoiceName} — talk anytime`
+          : `Live with ${liveVoiceName} — speak naturally`;
+      }
       if (lastInputSource === 'text' && replyText) {
         return 'Text reply mode — tap mic to start voice chat';
       }
-      return `Tap microphone to start Gemini Live (${liveVoiceName})`;
+      return `Tap microphone to start ${liveModelLabel} (${liveVoiceName})`;
     }
     if (isStandardListening) return 'Listening... speak naturally';
     if (lastInputSource === 'text' && replyText) {
@@ -1089,7 +1096,7 @@ export function VoiceAssistantDrawer({
               className="min-h-[36px] px-2.5 rounded-xl bg-[#1C2028] hover:bg-[#252B36] border border-white/[0.08] text-[11px] font-medium text-[#CBD2DF] whitespace-nowrap transition-colors"
               title="Switch voice chat mode"
             >
-              {isLiveMode ? `Live · ${liveVoiceName}` : 'Browser Voice'}
+              {isLiveMode ? `${isDuplexModel ? 'Duplex 1' : 'Live 1'} · ${liveVoiceName}` : 'Browser Voice'}
             </button>
 
             <button

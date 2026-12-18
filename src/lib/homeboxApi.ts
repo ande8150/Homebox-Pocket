@@ -204,6 +204,7 @@ export async function getItems(
     locationId?: string;
     locationIds?: string[];
     includeSubLocations?: boolean;
+    includeLocations?: boolean;
     labelId?: string;
     page?: number;
     pageSize?: number;
@@ -221,6 +222,9 @@ export async function getItems(
   if (opts.includeSubLocations) {
     params.set('includeSubLocations', 'true');
   }
+  if (opts.includeLocations) {
+    params.set('includeLocations', 'true');
+  }
   if (opts.labelId) params.set('labels', opts.labelId);
   params.set('page', String(opts.page ?? 1));
   params.set('pageSize', String(opts.pageSize ?? 50));
@@ -231,6 +235,7 @@ export async function getItems(
     (!opts.locationIds || opts.locationIds.length === 0) &&
     !opts.labelId &&
     (opts.page ?? 1) === 1;
+  const cacheKey = opts.includeLocations ? 'items_with_locations' : 'items';
 
   try {
     const res = await fetch(`/api/homebox/items?${params.toString()}`, {
@@ -240,12 +245,16 @@ export async function getItems(
     const data = await parseApiResponse<{ items?: HomeboxItemSummary[]; total?: number }>(res);
     const items = Array.isArray(data?.items) ? data.items : [];
     if (isUnfilteredList) {
-      writeOfflineCache(settings.serverUrl, 'items', items);
+      writeOfflineCache(settings.serverUrl, cacheKey, items);
     }
     return { items, total: typeof data?.total === 'number' ? data.total : items.length };
   } catch (err) {
     if (isNetworkFailureError(err)) {
-      const cached = readOfflineCache<HomeboxItemSummary[]>(settings.serverUrl, 'items');
+      const cached =
+        readOfflineCache<HomeboxItemSummary[]>(settings.serverUrl, cacheKey) ??
+        (opts.includeLocations
+          ? readOfflineCache<HomeboxItemSummary[]>(settings.serverUrl, 'items')
+          : null);
       if (cached) {
         const locSet = new Set(
           opts.locationIds && opts.locationIds.length > 0
@@ -1416,3 +1425,66 @@ export async function fetchAttachmentForDownload(
     return null;
   }
 }
+
+export interface ReportExportDataResponse {
+  items: Record<string, unknown>[];
+  locations: Record<string, unknown>[];
+  summary: {
+    itemCount: number;
+    locationCount: number;
+    totalQuantity: number;
+  };
+}
+
+export async function fetchInventoryReportData(
+  settings: HomeboxSettings,
+  options: {
+    locationIds?: string[];
+    labelId?: string;
+    includeDetails: boolean;
+    includeLocationDetails?: boolean;
+  },
+  signal?: AbortSignal
+): Promise<ReportExportDataResponse> {
+  const res = await fetch('/api/reports/export-data', {
+    method: 'POST',
+    headers: buildHeaders(settings, true),
+    body: JSON.stringify({
+      locationIds: options.locationIds && options.locationIds.length > 0 ? options.locationIds : undefined,
+      labelId: options.labelId || undefined,
+      includeDetails: options.includeDetails,
+      includeLocationDetails: options.includeLocationDetails,
+    }),
+    signal,
+  });
+
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
+        ? (parsed as { error: string }).error
+        : `Unable to load inventory report data (HTTP ${res.status}).`;
+    throw new Error(errMsg);
+  }
+
+  const data = (parsed || {}) as Partial<ReportExportDataResponse>;
+  return {
+    items: Array.isArray(data.items) ? data.items : [],
+    locations: Array.isArray(data.locations) ? data.locations : [],
+    summary: data.summary || {
+      itemCount: Array.isArray(data.items) ? data.items.length : 0,
+      locationCount: Array.isArray(data.locations) ? data.locations.length : 0,
+      totalQuantity: 0,
+    },
+  };
+}
+

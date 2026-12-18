@@ -11,6 +11,44 @@ export interface AppRelease {
  */
 export const APP_RELEASES: AppRelease[] = [
   {
+    version: '1.20.0',
+    date: 'Dec 17, 2026',
+    changes: [
+      'Added a dedicated Inventory Report Generator page accessible from Settings with Location/Tote and Tag filtering plus live matching item and location counts.',
+      'Added Complete Data (CSV) export covering all matching items and locations with every available Homebox API field (including purchase, warranty, notes, tags, and custom fields, without images).',
+      'Added Visual Catalog (PDF) export presenting each item as an individual card grouped by location, complete with embedded item photos and only the details that contain information.',
+    ],
+  },
+  {
+    version: '1.19.3',
+    date: 'Dec 17, 2026',
+    changes: [
+      'Added a Locations in Results toggle (Hide Locations / Show Locations) on the Filter & Sort Inventory sheet so you can include or hide locations and totes alongside items in Inventory and search results, with full support for sorting, Image/Asset ID/Tag/Location filters, and saved preferences across reloads.',
+    ],
+  },
+  {
+    version: '1.19.2',
+    date: 'Dec 17, 2026',
+    changes: [
+      'Added the QR Code Scan button to the bottom action bar on both the Locations and Tags pages so you can scan item or location labels from any browse tab.',
+    ],
+  },
+  {
+    version: '1.19.1',
+    date: 'Dec 17, 2026',
+    changes: [
+      'Saved your Inventory sort order, sort direction, Images filter, Asset ID filter, Location/Tote filter, and Tag filter automatically so they stay active across app reloads and tab switches (and are included in settings backups).',
+    ],
+  },
+  {
+    version: '1.19.0',
+    date: 'Dec 17, 2026',
+    changes: [
+      'Upgraded the default real-time Voice Assistant to Gemini Live 1 with Low thinking depth for faster, more reliable Homebox tool calls and inventory actions.',
+      'Added a Gemini Live Model selector in Settings → AI & Voice Settings so you can switch between Gemini Live 1 (default) and Gemini Live Duplex 1 (ultra-responsive full-duplex audio over Live Interactions) anytime, with Live Camera continuing to respond only when you speak.',
+    ],
+  },
+  {
     version: '1.18.2',
     date: 'Dec 17, 2026',
     changes: [

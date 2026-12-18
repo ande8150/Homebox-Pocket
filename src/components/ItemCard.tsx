@@ -1,10 +1,11 @@
 import { Fragment, useMemo, useRef } from 'react';
-import { Check, ChevronRight } from 'lucide-react';
+import { Box, Check, ChevronRight, Folder } from 'lucide-react';
 import type {
   HomeboxItemSummary,
   HomeboxLocationTreeNode,
   HomeboxSettings,
 } from '../types/homebox';
+import { formatEntityTypeName } from '../lib/homeboxApi';
 import { HomeboxImage } from './HomeboxImage';
 import { resolveLocationTrail } from './LocationBreadcrumb';
 
@@ -35,6 +36,19 @@ export function ItemCard({
 }: ItemCardProps) {
   const attachmentId = item.thumbnailId || item.imageId;
   const labelNames = (item.labels || item.tags || []).map((l) => l.name).filter(Boolean);
+  const isLocation = Boolean(item.isLocation);
+  const rawTypeName = formatEntityTypeName(item.entityType?.name || item.entityTypeName);
+  const isTote =
+    isLocation &&
+    /\b(tote|bin|box|crate|container|tub|case|chest|trunk)\b/i.test(
+      `${rawTypeName} ${item.name || ''}`
+    );
+  const locationTypeLabel = rawTypeName || (isTote ? 'Tote' : 'Location');
+  const imageFallbackKind: 'item' | 'location' | 'tote' = isLocation
+    ? isTote
+      ? 'tote'
+      : 'location'
+    : 'item';
 
   const locationTrail = useMemo(() => {
     const locObj = item.location || item.parent;
@@ -112,7 +126,11 @@ export function ItemCard({
         }}
         className={`group relative w-full text-left flex flex-col rounded-xl border overflow-hidden active:scale-[0.98] transition-all duration-150 focus-visible:outline-2 focus-visible:outline-amber-400 select-none ${
           isSelected
-            ? 'bg-amber-500/12 border-amber-500/60'
+            ? isLocation
+              ? 'bg-sky-500/12 border-sky-500/60'
+              : 'bg-amber-500/12 border-amber-500/60'
+            : isLocation
+            ? 'bg-[#14171D] border-sky-500/20 hover:border-sky-400/50 hover:bg-[#181C24]'
             : 'bg-[#14171D] border-white/[0.07] hover:border-amber-500/40 hover:bg-[#181C24]'
         }`}
       >
@@ -123,6 +141,7 @@ export function ItemCard({
             attachmentId={attachmentId}
             alt={item.name}
             borderless
+            fallbackKind={imageFallbackKind}
             className="w-full h-full"
             iconSize={26}
           />
@@ -131,11 +150,23 @@ export function ItemCard({
               aria-hidden="true"
               className={`absolute top-1.5 left-1.5 w-6 h-6 rounded-lg border flex items-center justify-center transition-colors shadow-md ${
                 isSelected
-                  ? 'bg-amber-500 border-amber-500 text-[#0B0D10]'
+                  ? isLocation
+                    ? 'bg-sky-500 border-sky-500 text-[#0B0D10]'
+                    : 'bg-amber-500 border-amber-500 text-[#0B0D10]'
                   : 'bg-[#0B0D10]/80 border-white/30 text-transparent'
               }`}
             >
               <Check size={14} strokeWidth={3} />
+            </span>
+          )}
+          {isLocation && (
+            <span className="absolute bottom-1.5 left-1.5 max-w-[calc(100%-0.75rem)] px-1.5 py-0.5 rounded-md bg-[#0B0D10]/85 backdrop-blur-sm border border-sky-500/35 text-sky-300 text-[10px] font-semibold inline-flex items-center gap-1 shadow-sm">
+              {isTote ? (
+                <Box size={10} className="shrink-0" />
+              ) : (
+                <Folder size={10} className="shrink-0" />
+              )}
+              <span className="truncate">{locationTypeLabel}</span>
             </span>
           )}
         </div>
@@ -165,7 +196,11 @@ export function ItemCard({
       }}
       className={`group w-full text-left flex items-start gap-3.5 rounded-2xl border active:scale-[0.99] transition-all duration-150 focus-visible:outline-2 focus-visible:outline-amber-400 select-none ${
         isSelected
-          ? 'bg-amber-500/12 border-amber-500/55'
+          ? isLocation
+            ? 'bg-sky-500/12 border-sky-500/55'
+            : 'bg-amber-500/12 border-amber-500/55'
+          : isLocation
+          ? 'bg-[#14171D] border-sky-500/20 hover:border-sky-400/50 hover:bg-[#181C24]'
           : 'bg-[#14171D] border-white/[0.07] hover:border-amber-500/40 hover:bg-[#181C24]'
       } ${compact ? 'p-3' : 'p-3.5'}`}
     >
@@ -174,7 +209,9 @@ export function ItemCard({
           aria-hidden="true"
           className={`mt-1 w-6 h-6 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
             isSelected
-              ? 'bg-amber-500 border-amber-500 text-[#0B0D10]'
+              ? isLocation
+                ? 'bg-sky-500 border-sky-500 text-[#0B0D10]'
+                : 'bg-amber-500 border-amber-500 text-[#0B0D10]'
               : 'bg-[#0B0D10] border-white/25 text-transparent'
           }`}
         >
@@ -187,6 +224,7 @@ export function ItemCard({
         itemId={item.id}
         attachmentId={attachmentId}
         alt={item.name}
+        fallbackKind={imageFallbackKind}
         className={compact ? 'w-12 h-12 rounded-xl' : 'w-16 h-16 rounded-xl'}
         iconSize={compact ? 18 : 22}
       />
@@ -196,12 +234,26 @@ export function ItemCard({
           <h3 className="text-[15px] font-semibold text-[#F3F5F8] leading-snug break-words">
             {item.name}
           </h3>
-          <span
-            className="font-mono tabular-nums text-xs font-semibold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/25 whitespace-nowrap shrink-0"
-            title={`Quantity: ${item.quantity}`}
-          >
-            ×{item.quantity ?? 1}
-          </span>
+          {isLocation ? (
+            <span
+              className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-300 border border-sky-500/30 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              title={`Location type: ${locationTypeLabel}`}
+            >
+              {isTote ? (
+                <Box size={11} className="shrink-0" />
+              ) : (
+                <Folder size={11} className="shrink-0" />
+              )}
+              <span>{locationTypeLabel}</span>
+            </span>
+          ) : (
+            <span
+              className="font-mono tabular-nums text-xs font-semibold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/25 whitespace-nowrap shrink-0"
+              title={`Quantity: ${item.quantity}`}
+            >
+              ×{item.quantity ?? 1}
+            </span>
+          )}
         </div>
 
         {/* Full Unwrapped Location Hierarchy (parent levels + container/tote) */}
@@ -229,7 +281,9 @@ export function ItemCard({
               );
             })
           ) : (
-            <span className="text-[#7D8596]">Unassigned</span>
+            <span className="text-[#7D8596]">
+              {isLocation ? 'Top-level location' : 'Unassigned'}
+            </span>
           )}
         </div>
 

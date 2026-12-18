@@ -8,8 +8,21 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { Request, Response } from 'express';
 import multer from 'multer';
-import { GoogleGenAI, Modality, ThinkingLevel, Type } from '@google/genai';
-import type { Content, FunctionDeclaration, LiveServerMessage, Part } from '@google/genai';
+import {
+  Behavior,
+  GoogleGenAI,
+  InteractionStatus,
+  Modality,
+  ThinkingLevel,
+  Type,
+} from '@google/genai';
+import type {
+  Content,
+  FunctionDeclaration,
+  InteractionWebSocketConnection,
+  LiveServerMessage,
+  Part,
+} from '@google/genai';
 import { WebSocketServer, WebSocket } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -18,7 +31,8 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const GEMINI_MODEL = 'gemini-4-hydrogen';
-const GEMINI_LIVE_MODEL = 'gemini-4-live';
+const GEMINI_LIVE_MODEL = 'gemini-live-1';
+const GEMINI_LIVE_DUPLEX_MODEL = 'gemini-live-duplex-1';
 const GEMINI_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const DEFAULT_LIVE_VOICE = 'Kore';
 
@@ -2315,6 +2329,44 @@ const VOICE_TOOLS_WITH_VISION: FunctionDeclaration[] = [
   COMPARE_PHOTOS_TOOL,
 ];
 
+// Gemini Live 1 with ThinkingLevel.LOW requires non-blocking function declarations
+const LIVE_VOICE_TOOLS: FunctionDeclaration[] = VOICE_TOOLS.map((tool) => ({
+  ...tool,
+  behavior: Behavior.NON_BLOCKING,
+}));
+
+function convertDeclarationSchemaToJsonSchema(node: unknown): unknown {
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map(convertDeclarationSchemaToJsonSchema);
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (key === 'type' && typeof value === 'string') {
+      out[key] = value.toLowerCase();
+    } else {
+      out[key] = convertDeclarationSchemaToJsonSchema(value);
+    }
+  }
+  return out;
+}
+
+const INTERACTIONS_VOICE_TOOLS = VOICE_TOOLS.map((tool) => ({
+  type: 'function' as const,
+  name: tool.name,
+  description: tool.description,
+  parameters: convertDeclarationSchemaToJsonSchema(tool.parameters),
+}));
+
+type LiveModelChoice = typeof GEMINI_LIVE_MODEL | typeof GEMINI_LIVE_DUPLEX_MODEL;
+
+function sanitizeLiveModel(raw: unknown): LiveModelChoice {
+  return raw === GEMINI_LIVE_DUPLEX_MODEL
+    ? GEMINI_LIVE_DUPLEX_MODEL
+    : GEMINI_LIVE_MODEL;
+}
+
+// 200 ms of silent 16 kHz, 16-bit mono PCM (6400 bytes) for Duplex 1 WebSocket keepalive
+const DUPLEX_SILENT_PCM_200MS_BASE64 = Buffer.alloc(6400).toString('base64');
+
 interface VoiceToolExecutionResult {
   toolResponse: Record<string, unknown>;
   items?: Array<Record<string, unknown>>;
@@ -4103,11 +4155,12 @@ async function createApp() {
           const { byId: entityTypesById } = await getEntityTypesCatalog(baseUrl, token);
           const incoming = new URLSearchParams(queryPart.replace(/^\?/, ''));
           const includeSubLocations = incoming.get('includeSubLocations') === 'true';
+          const includeLocations = incoming.get('includeLocations') === 'true';
           const requestedParentIds: string[] = [];
           const baseParams = new URLSearchParams();
 
           for (const [k, v] of incoming.entries()) {
-            if (k === 'includeSubLocations') continue;
+            if (k === 'includeSubLocations' || k === 'includeLocations') continue;
             if (k === 'locations') {
               for (const part of v.split(',')) {
                 const cleaned = part.trim();
@@ -4123,6 +4176,14 @@ async function createApp() {
           }
 
           const searchQuery = (baseParams.get('q') || '').trim();
+          const markContainerFlags = (list: Array<Record<string, unknown>>) =>
+            includeLocations
+              ? list.map((ent) =>
+                  isContainerOrToteEntity(ent, entityTypesById)
+                    ? { ...ent, isLocation: true }
+                    : ent
+                )
+              : list;
 
           const fetchBatchForParents = async (
             parentBatch: string[],
@@ -4136,9 +4197,25 @@ async function createApp() {
             return homeboxJsonFetch(baseUrl, token, `entities${qs ? `?${qs}` : ''}`);
           };
 
+          const matchesLocationTextOrId = (
+            ent: Record<string, unknown>,
+            rawQuery: string
+          ): boolean => {
+            if (matchesPartialItemId(ent, rawQuery)) return true;
+            const qLower = rawQuery.trim().toLowerCase();
+            if (!qLower) return false;
+            const name = String(ent.name ?? '').toLowerCase();
+            const desc = String(ent.description ?? '').toLowerCase();
+            return name.includes(qLower) || desc.includes(qLower);
+          };
+
           if (requestedParentIds.length === 0) {
             const qs = baseParams.toString();
-            const [upstreamRes, idCandidates] = await Promise.all([
+            const locParams = new URLSearchParams(baseParams);
+            locParams.set('isLocation', 'true');
+            const locQs = locParams.toString();
+
+            const [upstreamRes, idCandidates, locUpstreamRes, locIdCandidates] = await Promise.all([
               homeboxJsonFetch(baseUrl, token, `entities${qs ? `?${qs}` : ''}`),
               searchQuery
                 ? fetchUnfilteredItemsForIdMatch(
@@ -4147,8 +4224,21 @@ async function createApp() {
                     'entities',
                     baseParams,
                     entityTypesById,
-                    true
+                    !includeLocations
                   )
+                : Promise.resolve([]),
+              includeLocations
+                ? homeboxJsonFetch(baseUrl, token, `entities?${locQs}`).catch(() => null)
+                : Promise.resolve(null),
+              includeLocations && searchQuery
+                ? fetchUnfilteredItemsForIdMatch(
+                    baseUrl,
+                    token,
+                    'entities',
+                    locParams,
+                    entityTypesById,
+                    false
+                  ).catch(() => [])
                 : Promise.resolve([]),
             ]);
             res.status(upstreamRes.status);
@@ -4156,17 +4246,52 @@ async function createApp() {
               res.json(upstreamRes.data ?? { error: 'Failed to load items.' });
               return;
             }
-            const normalized = normalizeItemsPage(upstreamRes.data, entityTypesById, true);
+            const normalized = normalizeItemsPage(
+              upstreamRes.data,
+              entityTypesById,
+              !includeLocations
+            );
+            let combinedItems = markContainerFlags(normalized.items);
             if (searchQuery && idCandidates.length > 0) {
-              const merged = mergePartialIdMatches(normalized.items, idCandidates, searchQuery);
-              res.json({
-                ...normalized,
-                items: merged,
-                total: Math.max(normalized.total, merged.length),
-              });
-              return;
+              combinedItems = mergePartialIdMatches(
+                combinedItems,
+                markContainerFlags(idCandidates),
+                searchQuery
+              );
             }
-            res.json(normalized);
+
+            if (includeLocations) {
+              const seenIds = new Set(
+                combinedItems.map((it) => String(it.id ?? '')).filter(Boolean)
+              );
+              const appendLoc = (rawEnt: Record<string, unknown>) => {
+                const eid = rawEnt.id ? String(rawEnt.id) : '';
+                if (!eid || seenIds.has(eid)) return;
+                seenIds.add(eid);
+                combinedItems.push({ ...rawEnt, isLocation: true });
+              };
+
+              if (locUpstreamRes && locUpstreamRes.ok) {
+                const locPage = normalizeItemsPage(locUpstreamRes.data, entityTypesById, false);
+                for (const locEnt of locPage.items) {
+                  appendLoc(locEnt);
+                }
+              }
+
+              if (searchQuery && locIdCandidates.length > 0) {
+                for (const locEnt of locIdCandidates) {
+                  if (matchesLocationTextOrId(locEnt, searchQuery)) {
+                    appendLoc(locEnt);
+                  }
+                }
+              }
+            }
+
+            res.json({
+              ...normalized,
+              items: combinedItems,
+              total: Math.max(normalized.total, combinedItems.length),
+            });
             return;
           }
 
@@ -4177,6 +4302,10 @@ async function createApp() {
             let frontier = [...requestedParentIds];
             const collectedItemsById = new Map<string, Record<string, unknown>>();
             let firstError: { status: number; data: unknown } | null = null;
+            const locParamsSource = includeLocations ? new URLSearchParams(paramsSource) : null;
+            if (locParamsSource) {
+              locParamsSource.set('isLocation', 'true');
+            }
 
             for (let hop = 0; hop < (includeSubLocations ? 3 : 1) && frontier.length > 0; hop++) {
               const nextFrontier: string[] = [];
@@ -4184,7 +4313,12 @@ async function createApp() {
 
               for (let i = 0; i < frontier.length; i += CHUNK) {
                 const slice = frontier.slice(i, i + CHUNK);
-                const batchRes = await fetchBatchForParents(slice, paramsSource);
+                const [batchRes, batchLocRes] = await Promise.all([
+                  fetchBatchForParents(slice, paramsSource),
+                  locParamsSource
+                    ? fetchBatchForParents(slice, locParamsSource).catch(() => null)
+                    : Promise.resolve(null),
+                ]);
                 if (!batchRes.ok) {
                   if (hop === 0 && i === 0) {
                     firstError = { status: batchRes.status, data: batchRes.data };
@@ -4201,8 +4335,24 @@ async function createApp() {
                       visitedParents.add(eid);
                       nextFrontier.push(eid);
                     }
+                    if (includeLocations) {
+                      collectedItemsById.set(eid, { ...ent, isLocation: true });
+                    }
                   } else {
                     collectedItemsById.set(eid, ent);
+                  }
+                }
+
+                if (includeLocations && batchLocRes && batchLocRes.ok) {
+                  const locRawPage = normalizeItemsPage(batchLocRes.data, entityTypesById, false);
+                  for (const locEnt of locRawPage.items) {
+                    const eid = locEnt.id ? String(locEnt.id) : '';
+                    if (!eid) continue;
+                    if (includeSubLocations && !visitedParents.has(eid)) {
+                      visitedParents.add(eid);
+                      nextFrontier.push(eid);
+                    }
+                    collectedItemsById.set(eid, { ...locEnt, isLocation: true });
                   }
                 }
               }
@@ -4229,13 +4379,26 @@ async function createApp() {
             return;
           }
 
-          const mergedItems = searchQuery
+          let mergedItems = searchQuery
             ? mergePartialIdMatches(
                 primaryLocResult.items,
                 unfilteredLocResult.items,
                 searchQuery
               )
             : primaryLocResult.items;
+
+          if (searchQuery && includeLocations && unfilteredLocResult.items.length > 0) {
+            const seenIds = new Set(mergedItems.map((it) => String(it.id ?? '')).filter(Boolean));
+            for (const cand of unfilteredLocResult.items) {
+              const cid = cand.id ? String(cand.id) : '';
+              if (!cid || seenIds.has(cid)) continue;
+              if (cand.isLocation === true && matchesLocationTextOrId(cand, searchQuery)) {
+                seenIds.add(cid);
+                mergedItems = [...mergedItems, cand];
+              }
+            }
+          }
+
           res.status(200).json({
             items: mergedItems,
             total: mergedItems.length,
@@ -4556,6 +4719,11 @@ async function createApp() {
       } else if (subPath.startsWith('tags/')) {
         targetSubPath = `labels/${subPath.slice('tags/'.length)}`;
       } else if (subPath === 'items' && method === 'GET') {
+        const cleanedLegacyParams = new URLSearchParams(queryPart.replace(/^\?/, ''));
+        cleanedLegacyParams.delete('includeLocations');
+        cleanedLegacyParams.delete('includeSubLocations');
+        const qs = cleanedLegacyParams.toString();
+        targetQuery = qs ? `?${qs}` : '';
         responseTransform = 'itemsPage';
       } else if (subPath.startsWith('items/') && method === 'GET') {
         responseTransform = 'singleItem';
@@ -4591,7 +4759,13 @@ async function createApp() {
             if (responseTransform === 'itemsPage') {
               const normalizedPage = normalizeItemsPage(parsed);
               const legacyParams = new URLSearchParams(queryPart.replace(/^\?/, ''));
+              const legacyIncludeLocations = legacyParams.get('includeLocations') === 'true';
               const legacySearchQuery = (legacyParams.get('q') || '').trim();
+              legacyParams.delete('includeLocations');
+              legacyParams.delete('includeSubLocations');
+              let finalItems = normalizedPage.items;
+              let finalTotal = normalizedPage.total;
+
               if (legacySearchQuery) {
                 const idCandidates = await fetchUnfilteredItemsForIdMatch(
                   baseUrl,
@@ -4600,22 +4774,54 @@ async function createApp() {
                   legacyParams
                 );
                 if (idCandidates.length > 0) {
-                  const merged = mergePartialIdMatches(
-                    normalizedPage.items,
+                  finalItems = mergePartialIdMatches(
+                    finalItems,
                     idCandidates,
                     legacySearchQuery
                   );
-                  parsed = {
-                    ...normalizedPage,
-                    items: merged,
-                    total: Math.max(normalizedPage.total, merged.length),
-                  };
-                } else {
-                  parsed = normalizedPage;
+                  finalTotal = Math.max(finalTotal, finalItems.length);
                 }
-              } else {
-                parsed = normalizedPage;
               }
+
+              if (legacyIncludeLocations && !legacyParams.get('labels')) {
+                const locRes = await homeboxJsonFetch(baseUrl, token, 'locations');
+                if (locRes.ok && Array.isArray(locRes.data)) {
+                  const requestedLocIds = new Set(legacyParams.getAll('locations'));
+                  const qLower = legacySearchQuery.toLowerCase();
+                  const existingIds = new Set(finalItems.map((it) => String(it.id ?? '')));
+                  const extraLocs: Array<Record<string, unknown>> = [];
+                  for (const rawLoc of locRes.data) {
+                    if (!rawLoc || typeof rawLoc !== 'object') continue;
+                    const loc = rawLoc as Record<string, unknown>;
+                    const lid = String(loc.id ?? '');
+                    if (!lid || existingIds.has(lid)) continue;
+                    const parentId =
+                      loc.parent && typeof loc.parent === 'object'
+                        ? String((loc.parent as { id?: string }).id ?? '')
+                        : '';
+                    if (requestedLocIds.size > 0 && !requestedLocIds.has(parentId)) continue;
+                    if (qLower) {
+                      const hay = `${String(loc.name ?? '')} ${String(loc.description ?? '')}`.toLowerCase();
+                      if (!hay.includes(qLower)) continue;
+                    }
+                    extraLocs.push({
+                      ...(normalizeEntityToItem(loc) as Record<string, unknown>),
+                      isLocation: true,
+                      entityTypeName: 'Location',
+                    });
+                  }
+                  if (extraLocs.length > 0) {
+                    finalItems = [...finalItems, ...extraLocs];
+                    finalTotal = Math.max(finalTotal + extraLocs.length, finalItems.length);
+                  }
+                }
+              }
+
+              parsed = {
+                ...normalizedPage,
+                items: finalItems,
+                total: finalTotal,
+              };
             } else if (responseTransform === 'singleItem') {
               const entityTypesById =
                 mode === 'entities'
@@ -4662,6 +4868,317 @@ async function createApp() {
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Unable to reach Homebox server via proxy.';
+      const status =
+        message.includes('required') ||
+        message.includes('Invalid') ||
+        message.includes('missing') ||
+        message.includes('not allowed')
+          ? 400
+          : 502;
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 3b. Inventory Report Export Data Endpoint (collects filtered items & locations + full API detail records)
+  app.post('/api/reports/export-data', async (req: Request, res: Response) => {
+    try {
+      const { baseUrl, token } = await extractCredentials(req);
+      const rawLocationIds = Array.isArray(req.body?.locationIds) ? req.body.locationIds : [];
+      const requestedLocationIds: string[] = Array.from(
+        new Set(
+          rawLocationIds
+            .map((id: unknown) => (typeof id === 'string' ? id.trim() : ''))
+            .filter(Boolean)
+        )
+      );
+      const requestedLocationSet = new Set(requestedLocationIds);
+      const labelId =
+        typeof req.body?.labelId === 'string' ? req.body.labelId.trim() : '';
+      const includeDetails = req.body?.includeDetails === true;
+      const includeLocationDetails = req.body?.includeLocationDetails === true;
+
+      const mode: HomeboxApiMode = await detectHomeboxApiMode(baseUrl, token);
+
+      const mapWithConcurrency = async <T, R>(
+        list: T[],
+        limit: number,
+        worker: (item: T) => Promise<R>
+      ): Promise<R[]> => {
+        const results = new Array<R>(list.length);
+        let cursor = 0;
+        const runners = Array.from({ length: Math.min(limit, list.length) }, async () => {
+          while (cursor < list.length) {
+            const idx = cursor++;
+            results[idx] = await worker(list[idx]);
+          }
+        });
+        await Promise.all(runners);
+        return results;
+      };
+
+      let itemSummaries: Array<Record<string, unknown>> = [];
+      let locationSummaries: Array<Record<string, unknown>> = [];
+
+      if (mode === 'entities') {
+        const { list: entityTypes, byId: entityTypesById } = await getEntityTypesCatalog(
+          baseUrl,
+          token
+        );
+        const nonLocationToteTypes = entityTypes.filter(
+          (t) => isToteEntityTypeName(t.name) && t.isLocation !== true
+        );
+
+        // 1. Collect matching locations/totes
+        const locMap = new Map<string, Record<string, unknown>>();
+        const locBaseQuery = labelId
+          ? `entities?isLocation=true&tags=${encodeURIComponent(labelId)}`
+          : 'entities?isLocation=true';
+        const locQueries: Promise<void>[] = [
+          fetchAllEntitiesByQuery(baseUrl, token, locBaseQuery, 15).then((list) => {
+            for (const raw of list) {
+              const norm = normalizeEntityToItem(raw, entityTypesById) as Record<string, unknown>;
+              const id = norm.id ? String(norm.id) : '';
+              if (!id) continue;
+              if (requestedLocationSet.size > 0 && !requestedLocationSet.has(id)) continue;
+              locMap.set(id, { ...norm, isLocation: true });
+            }
+          }),
+        ];
+
+        for (const toteType of nonLocationToteTypes) {
+          const toteQuery = labelId
+            ? `entities?entityTypeIds=${encodeURIComponent(toteType.id)}&tags=${encodeURIComponent(labelId)}`
+            : `entities?entityTypeIds=${encodeURIComponent(toteType.id)}`;
+          locQueries.push(
+            fetchAllEntitiesByQuery(baseUrl, token, toteQuery, 10)
+              .then((list) => {
+                for (const raw of list) {
+                  const norm = normalizeEntityToItem(raw, entityTypesById) as Record<
+                    string,
+                    unknown
+                  >;
+                  const id = norm.id ? String(norm.id) : '';
+                  if (!id || locMap.has(id)) continue;
+                  if (requestedLocationSet.size > 0 && !requestedLocationSet.has(id)) continue;
+                  locMap.set(id, { ...norm, isLocation: true });
+                }
+              })
+              .catch(() => undefined)
+          );
+        }
+
+        // 2. Collect matching items
+        const itemMap = new Map<string, Record<string, unknown>>();
+        const itemPromise = (async () => {
+          if (requestedLocationIds.length === 0) {
+            const itemBaseQuery = labelId
+              ? `entities?tags=${encodeURIComponent(labelId)}`
+              : 'entities';
+            const allRaw = await fetchAllEntitiesByQuery(baseUrl, token, itemBaseQuery, 20);
+            for (const raw of allRaw) {
+              const norm = normalizeEntityToItem(raw, entityTypesById) as Record<string, unknown>;
+              const id = norm.id ? String(norm.id) : '';
+              if (!id) continue;
+              if (isContainerOrToteEntity(norm, entityTypesById)) continue;
+              itemMap.set(id, { ...norm, isLocation: false });
+            }
+            return;
+          }
+
+          // Parent-scoped query across all selected + descendant locations (following nested totes)
+          const visitedParents = new Set<string>(requestedLocationIds);
+          let frontier = [...requestedLocationIds];
+          for (let hop = 0; hop < 3 && frontier.length > 0; hop++) {
+            const nextFrontier: string[] = [];
+            const CHUNK = 25;
+            for (let i = 0; i < frontier.length; i += CHUNK) {
+              const slice = frontier.slice(i, i + CHUNK);
+              const params = new URLSearchParams();
+              if (labelId) params.append('tags', labelId);
+              for (const pid of slice) params.append('parentIds', pid);
+              const batch = await fetchAllEntitiesByQuery(
+                baseUrl,
+                token,
+                `entities?${params.toString()}`,
+                10
+              );
+              for (const raw of batch) {
+                const norm = normalizeEntityToItem(raw, entityTypesById) as Record<
+                  string,
+                  unknown
+                >;
+                const id = norm.id ? String(norm.id) : '';
+                if (!id) continue;
+                if (isContainerOrToteEntity(norm, entityTypesById)) {
+                  if (!visitedParents.has(id)) {
+                    visitedParents.add(id);
+                    nextFrontier.push(id);
+                  }
+                } else {
+                  itemMap.set(id, { ...norm, isLocation: false });
+                }
+              }
+            }
+            frontier = nextFrontier;
+          }
+        })();
+
+        await Promise.all([...locQueries, itemPromise]);
+        itemSummaries = Array.from(itemMap.values());
+        locationSummaries = Array.from(locMap.values());
+
+        if (includeDetails && itemSummaries.length > 0) {
+          itemSummaries = await mapWithConcurrency(itemSummaries, 8, async (summary) => {
+            const id = summary.id ? String(summary.id) : '';
+            if (!id) return summary;
+            try {
+              const detailRes = await homeboxJsonFetch(
+                baseUrl,
+                token,
+                `entities/${encodeURIComponent(id)}`
+              );
+              if (detailRes.ok && detailRes.data && typeof detailRes.data === 'object') {
+                const normalized = normalizeEntityToItem(
+                  detailRes.data,
+                  entityTypesById
+                ) as Record<string, unknown>;
+                return { ...summary, ...normalized, isLocation: false };
+              }
+            } catch {
+              // Fall back to summary if individual detail fetch fails
+            }
+            return summary;
+          });
+        }
+
+        if (includeDetails && includeLocationDetails && locationSummaries.length > 0) {
+          locationSummaries = await mapWithConcurrency(locationSummaries, 8, async (summary) => {
+            const id = summary.id ? String(summary.id) : '';
+            if (!id) return summary;
+            try {
+              const detailRes = await homeboxJsonFetch(
+                baseUrl,
+                token,
+                `entities/${encodeURIComponent(id)}`
+              );
+              if (detailRes.ok && detailRes.data && typeof detailRes.data === 'object') {
+                const normalized = normalizeEntityToItem(
+                  detailRes.data,
+                  entityTypesById
+                ) as Record<string, unknown>;
+                return { ...summary, ...normalized, isLocation: true };
+              }
+            } catch {
+              // Fall back to summary if individual detail fetch fails
+            }
+            return summary;
+          });
+        }
+      } else {
+        // Legacy Homebox API (<= v0.25)
+        const itemParams = new URLSearchParams();
+        if (labelId) itemParams.append('labels', labelId);
+        for (const lid of requestedLocationIds) itemParams.append('locations', lid);
+        const itemQuery = itemParams.toString() ? `items?${itemParams.toString()}` : 'items';
+
+        const [rawItems, locRes] = await Promise.all([
+          fetchAllEntitiesByQuery(baseUrl, token, itemQuery, 20),
+          homeboxJsonFetch(baseUrl, token, 'locations'),
+        ]);
+
+        itemSummaries = rawItems.map((raw) => ({
+          ...(normalizeEntityToItem(raw) as Record<string, unknown>),
+          isLocation: false,
+        }));
+
+        if (locRes.ok && Array.isArray(locRes.data) && !labelId) {
+          for (const rawLoc of locRes.data) {
+            if (!rawLoc || typeof rawLoc !== 'object') continue;
+            const norm = normalizeEntityToItem(rawLoc) as Record<string, unknown>;
+            const id = norm.id ? String(norm.id) : '';
+            if (!id) continue;
+            if (requestedLocationSet.size > 0 && !requestedLocationSet.has(id)) continue;
+            locationSummaries.push({
+              ...norm,
+              isLocation: true,
+              entityTypeName: 'Location',
+            });
+          }
+        }
+
+        if (includeDetails && itemSummaries.length > 0) {
+          itemSummaries = await mapWithConcurrency(itemSummaries, 8, async (summary) => {
+            const id = summary.id ? String(summary.id) : '';
+            if (!id) return summary;
+            try {
+              const detailRes = await homeboxJsonFetch(
+                baseUrl,
+                token,
+                `items/${encodeURIComponent(id)}`
+              );
+              if (detailRes.ok && detailRes.data && typeof detailRes.data === 'object') {
+                const normalized = normalizeEntityToItem(detailRes.data) as Record<
+                  string,
+                  unknown
+                >;
+                return { ...summary, ...normalized, isLocation: false };
+              }
+            } catch {
+              // Fall back to summary
+            }
+            return summary;
+          });
+        }
+
+        if (includeDetails && includeLocationDetails && locationSummaries.length > 0) {
+          locationSummaries = await mapWithConcurrency(locationSummaries, 8, async (summary) => {
+            const id = summary.id ? String(summary.id) : '';
+            if (!id) return summary;
+            try {
+              const detailRes = await homeboxJsonFetch(
+                baseUrl,
+                token,
+                `locations/${encodeURIComponent(id)}`
+              );
+              if (detailRes.ok && detailRes.data && typeof detailRes.data === 'object') {
+                const normalized = normalizeEntityToItem(detailRes.data) as Record<
+                  string,
+                  unknown
+                >;
+                return {
+                  ...summary,
+                  ...normalized,
+                  isLocation: true,
+                  entityTypeName: 'Location',
+                };
+              }
+            } catch {
+              // Fall back to summary
+            }
+            return summary;
+          });
+        }
+      }
+
+      const totalQuantity = itemSummaries.reduce((sum, item) => {
+        const q = typeof item.quantity === 'number' && Number.isFinite(item.quantity)
+          ? item.quantity
+          : 1;
+        return sum + Math.max(0, q);
+      }, 0);
+
+      res.status(200).json({
+        items: itemSummaries,
+        locations: locationSummaries,
+        summary: {
+          itemCount: itemSummaries.length,
+          locationCount: locationSummaries.length,
+          totalQuantity,
+        },
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to load inventory data for report.';
       const status =
         message.includes('required') ||
         message.includes('Invalid') ||
@@ -6247,6 +6764,10 @@ async function createApp() {
 
   liveWss.on('connection', (clientWs: WebSocket) => {
     let session: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
+    let duplexSession: InteractionWebSocketConnection | null = null;
+    let duplexKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
+    let lastAudioFrameAt = 0;
+    let activeToolCalls = 0;
     let closed = false;
     let initStarted = false;
     let liveContext: {
@@ -6255,6 +6776,7 @@ async function createApp() {
       mode: HomeboxApiMode;
       locations: SimpleLocation[];
       tags: SimpleTag[];
+      liveModel: LiveModelChoice;
     } | null = null;
 
     const safeSend = (payload: Record<string, unknown>) => {
@@ -6267,9 +6789,33 @@ async function createApp() {
       }
     };
 
+    const emitToolExecSideEffects = (execResult: VoiceToolExecutionResult) => {
+      if (execResult.items) {
+        safeSend({ type: 'items', items: execResult.items });
+      }
+      if (
+        Array.isArray(execResult.pendingActions) &&
+        execResult.pendingActions.length > 0
+      ) {
+        safeSend({
+          type: 'pending_actions',
+          pendingActions: execResult.pendingActions,
+        });
+      } else if (execResult.pendingAction) {
+        safeSend({
+          type: 'pending_action',
+          pendingAction: execResult.pendingAction,
+        });
+      }
+    };
+
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      if (duplexKeepaliveTimer) {
+        clearInterval(duplexKeepaliveTimer);
+        duplexKeepaliveTimer = null;
+      }
       const activeSession = session;
       session = null;
       if (activeSession) {
@@ -6278,6 +6824,17 @@ async function createApp() {
         } catch {
           // Ignore cleanup errors
         }
+      }
+      const activeDuplex = duplexSession;
+      duplexSession = null;
+      if (activeDuplex) {
+        void activeDuplex.cancel().catch(() => {
+          try {
+            activeDuplex.detach();
+          } catch {
+            // Ignore detach errors
+          }
+        });
       }
     };
 
@@ -6305,6 +6862,7 @@ async function createApp() {
             throw new Error('Sign in to your Homebox account in Settings first.');
           }
           const voiceName = sanitizeVoiceName(msg.voiceName);
+          const liveModel = sanitizeLiveModel(msg.liveModel);
           const mode = await detectHomeboxApiMode(baseUrl, token);
 
           const [locations, tags] = await Promise.all([
@@ -6316,7 +6874,7 @@ async function createApp() {
             ),
             fetchHomeboxTags(baseUrl, token, mode),
           ]);
-          liveContext = { baseUrl, token, mode, locations, tags };
+          liveContext = { baseUrl, token, mode, locations, tags, liveModel };
 
           const customInstructions =
             typeof msg.customInstructions === 'string'
@@ -6331,10 +6889,209 @@ async function createApp() {
           );
           const liveAi = getGeminiV1BetaClient();
 
+          if (liveModel === GEMINI_LIVE_DUPLEX_MODEL) {
+            // Gemini Live Duplex 1 uses the Live Interactions API (v1beta) with store: false
+            const interaction = await liveAi.interactions.create({
+              model: GEMINI_LIVE_DUPLEX_MODEL,
+              store: false,
+              api_version: 'v1beta',
+              response_format: [{ type: 'audio' }],
+              generation_config: {
+                thinking_level: 'low',
+                speech_config: [{ voice: voiceName, language: 'en-US' }],
+              },
+              tools: INTERACTIONS_VOICE_TOOLS,
+              system_instruction: systemInstruction,
+            });
+
+            if (closed) return;
+
+            const conn = await liveAi.interactions.connect(interaction.id, {
+              transport: 'websocket',
+              api_version: 'v1beta',
+            });
+
+            if (closed) {
+              void conn.cancel().catch(() => conn.detach());
+              return;
+            }
+
+            duplexSession = conn;
+            lastAudioFrameAt = Date.now();
+
+            // Duplex 1 requires a continuous 16 kHz PCM audio stream on WebSockets
+            duplexKeepaliveTimer = setInterval(() => {
+              if (closed || !duplexSession) return;
+              if (Date.now() - lastAudioFrameAt >= 320) {
+                lastAudioFrameAt = Date.now();
+                void duplexSession
+                  .send({
+                    event_type: 'input.audio.append',
+                    data: DUPLEX_SILENT_PCM_200MS_BASE64,
+                  })
+                  .catch(() => undefined);
+              }
+            }, 200);
+
+            const transcriptSources = new Map<string, string>();
+
+            // Drain Live Interactions server events asynchronously
+            void (async () => {
+              try {
+                for await (const ev of conn.receive()) {
+                  if (closed) break;
+
+                  if (ev.event_type === 'output.audio.append' && ev.data) {
+                    safeSend({ type: 'audio', data: ev.data });
+                    continue;
+                  }
+
+                  if (ev.event_type === 'output.interrupted') {
+                    safeSend({ type: 'interrupted' });
+                    continue;
+                  }
+
+                  if (ev.event_type === 'output.audio.stop') {
+                    safeSend({ type: 'turn_complete' });
+                    continue;
+                  }
+
+                  if (ev.event_type === 'output.transcript.start') {
+                    if (ev.transcript_id && ev.source) {
+                      transcriptSources.set(ev.transcript_id, String(ev.source));
+                    }
+                    continue;
+                  }
+
+                  if (ev.event_type === 'output.transcript.delta') {
+                    if (ev.transcription_type === 'interim') continue;
+                    const text = typeof ev.text === 'string' ? ev.text : '';
+                    if (!text) continue;
+                    const source = ev.transcript_id
+                      ? transcriptSources.get(ev.transcript_id)
+                      : 'model';
+                    if (source === 'user') {
+                      safeSend({ type: 'input_transcript', text });
+                    } else {
+                      safeSend({ type: 'output_transcript', text });
+                    }
+                    continue;
+                  }
+
+                  if (ev.event_type === 'output.transcript.stop') {
+                    const source = ev.transcript_id
+                      ? transcriptSources.get(ev.transcript_id)
+                      : undefined;
+                    if (ev.transcript_id) {
+                      transcriptSources.delete(ev.transcript_id);
+                    }
+                    if (source === 'model') {
+                      safeSend({ type: 'turn_complete' });
+                    }
+                    continue;
+                  }
+
+                  if (ev.event_type === 'function_call') {
+                    const callId = ev.call_id;
+                    const callName = ev.name || '';
+                    const args = (ev.arguments || {}) as Record<string, unknown>;
+                    activeToolCalls += 1;
+                    safeSend({ type: 'tool_status', active: true });
+
+                    // Execute Homebox tools without blocking Duplex 1 audio streaming
+                    void (async () => {
+                      try {
+                        const execResult = await executeVoiceToolCall({
+                          callName,
+                          args,
+                          baseUrl,
+                          token,
+                          mode,
+                          locations,
+                          tags,
+                        });
+                        if (!closed) {
+                          emitToolExecSideEffects(execResult);
+                          if (duplexSession) {
+                            await duplexSession.send({
+                              event_type: 'function_result',
+                              call_id: callId,
+                              name: callName,
+                              result: execResult.toolResponse,
+                            });
+                          }
+                        }
+                      } catch (toolErr) {
+                        if (!closed && duplexSession) {
+                          await duplexSession
+                            .send({
+                              event_type: 'function_result',
+                              call_id: callId,
+                              name: callName,
+                              is_error: true,
+                              result: {
+                                error:
+                                  toolErr instanceof Error
+                                    ? toolErr.message
+                                    : 'Homebox tool execution failed.',
+                              },
+                            })
+                            .catch(() => undefined);
+                        }
+                      } finally {
+                        activeToolCalls = Math.max(0, activeToolCalls - 1);
+                        if (!closed && activeToolCalls === 0) {
+                          safeSend({ type: 'tool_status', active: false });
+                        }
+                      }
+                    })();
+                    continue;
+                  }
+
+                  if (ev.event_type === 'error') {
+                    const errMsg =
+                      ev.error?.message || 'Gemini Live Duplex 1 connection error.';
+                    safeSend({ type: 'error', message: errMsg });
+                    continue;
+                  }
+
+                  if (
+                    ev.event_type === 'interaction.completed' ||
+                    ev.event_type === 'interaction.cancelled'
+                  ) {
+                    if (!closed) {
+                      safeSend({ type: 'closed' });
+                    }
+                    break;
+                  }
+                }
+              } catch (streamErr) {
+                if (!closed) {
+                  const errMsg =
+                    streamErr instanceof Error
+                      ? streamErr.message
+                      : 'Gemini Live Duplex 1 stream ended unexpectedly.';
+                  safeSend({ type: 'error', message: errMsg });
+                }
+              } finally {
+                if (!closed) {
+                  safeSend({ type: 'closed' });
+                }
+              }
+            })();
+
+            safeSend({ type: 'ready', voiceName, liveModel });
+            return;
+          }
+
+          // Default: Gemini Live 1 via BidiGenerateContent with Low thinking & non-blocking tools
           const liveSession = await liveAi.live.connect({
             model: GEMINI_LIVE_MODEL,
             config: {
               responseModalities: [Modality.AUDIO],
+              thinkingConfig: {
+                thinkingLevel: ThinkingLevel.LOW,
+              },
               speechConfig: {
                 voiceConfig: {
                   prebuiltVoiceConfig: { voiceName },
@@ -6342,7 +7099,7 @@ async function createApp() {
               },
               inputAudioTranscription: {},
               outputAudioTranscription: {},
-              tools: [{ functionDeclarations: VOICE_TOOLS }],
+              tools: [{ functionDeclarations: LIVE_VOICE_TOOLS }],
               systemInstruction,
             },
             callbacks: {
@@ -6366,12 +7123,13 @@ async function createApp() {
                     safeSend({ type: 'audio', data: part.inlineData.data });
                   }
                 }
-                if (sc?.turnComplete) {
+                if (sc?.turnComplete || sc?.interactionStatus === InteractionStatus.IDLE) {
                   safeSend({ type: 'turn_complete' });
                 }
 
                 const calls = message.toolCall?.functionCalls;
                 if (calls && calls.length > 0 && session) {
+                  activeToolCalls += calls.length;
                   safeSend({ type: 'tool_status', active: true });
                   const functionResponses: Array<{
                     id?: string;
@@ -6379,57 +7137,48 @@ async function createApp() {
                     response: Record<string, unknown>;
                   }> = [];
 
-                  for (const call of calls) {
-                    const callName = call.name || '';
-                    const args = (call.args || {}) as Record<string, unknown>;
-                    try {
-                      const execResult = await executeVoiceToolCall({
-                        callName,
-                        args,
-                        baseUrl,
-                        token,
-                        mode,
-                        locations,
-                        tags,
-                      });
-                      if (execResult.items) {
-                        safeSend({ type: 'items', items: execResult.items });
-                      }
-                      if (
-                        Array.isArray(execResult.pendingActions) &&
-                        execResult.pendingActions.length > 0
-                      ) {
-                        safeSend({
-                          type: 'pending_actions',
-                          pendingActions: execResult.pendingActions,
+                  try {
+                    for (const call of calls) {
+                      const callName = call.name || '';
+                      const args = (call.args || {}) as Record<string, unknown>;
+                      try {
+                        const execResult = await executeVoiceToolCall({
+                          callName,
+                          args,
+                          baseUrl,
+                          token,
+                          mode,
+                          locations,
+                          tags,
                         });
-                      } else if (execResult.pendingAction) {
-                        safeSend({
-                          type: 'pending_action',
-                          pendingAction: execResult.pendingAction,
+                        emitToolExecSideEffects(execResult);
+                        functionResponses.push({
+                          id: call.id,
+                          name: callName,
+                          response: execResult.toolResponse,
+                        });
+                      } catch (toolErr) {
+                        functionResponses.push({
+                          id: call.id,
+                          name: callName,
+                          response: {
+                            error:
+                              toolErr instanceof Error
+                                ? toolErr.message
+                                : 'Homebox tool execution failed.',
+                          },
                         });
                       }
-                      functionResponses.push({
-                        id: call.id,
-                        name: callName,
-                        response: execResult.toolResponse,
-                      });
-                    } catch (toolErr) {
-                      functionResponses.push({
-                        id: call.id,
-                        name: callName,
-                        response: {
-                          error:
-                            toolErr instanceof Error
-                              ? toolErr.message
-                              : 'Homebox tool execution failed.',
-                        },
-                      });
+                    }
+                  } finally {
+                    activeToolCalls = Math.max(0, activeToolCalls - calls.length);
+                    if (activeToolCalls === 0) {
+                      safeSend({ type: 'tool_status', active: false });
                     }
                   }
 
-                  safeSend({ type: 'tool_status', active: false });
-                  if (!closed && session) {
+                  if (!closed && session && functionResponses.length > 0) {
+                    // Do not set `scheduling` on functionResponses when thinkingLevel is LOW
                     session.sendToolResponse({ functionResponses });
                   }
                 }
@@ -6460,7 +7209,7 @@ async function createApp() {
           }
 
           session = liveSession;
-          safeSend({ type: 'ready', voiceName });
+          safeSend({ type: 'ready', voiceName, liveModel });
         } catch (err) {
           const message =
             err instanceof Error
@@ -6477,43 +7226,62 @@ async function createApp() {
         return;
       }
 
-      if (type === 'audio' && session && typeof msg.data === 'string' && msg.data.length > 0) {
-        try {
-          session.sendRealtimeInput({
-            audio: {
+      if (type === 'audio' && typeof msg.data === 'string' && msg.data.length > 0) {
+        if (duplexSession) {
+          lastAudioFrameAt = Date.now();
+          void duplexSession
+            .send({
+              event_type: 'input.audio.append',
               data: msg.data,
-              mimeType: 'audio/pcm;rate=16000',
-            },
-          });
-        } catch {
-          // Ignore transient send errors while closing
+            })
+            .catch(() => undefined);
+        } else if (session) {
+          try {
+            session.sendRealtimeInput({
+              audio: {
+                data: msg.data,
+                mimeType: 'audio/pcm;rate=16000',
+              },
+            });
+          } catch {
+            // Ignore transient send errors while closing
+          }
         }
         return;
       }
 
       if (
         type === 'video' &&
-        session &&
         typeof msg.data === 'string' &&
         msg.data.length > 0 &&
         msg.data.length < 1_500_000
       ) {
-        try {
-          session.sendRealtimeInput({
-            video: {
+        if (duplexSession) {
+          void duplexSession
+            .send({
+              event_type: 'input.video.append',
+              mime_type: 'image/jpeg',
               data: msg.data,
-              mimeType: 'image/jpeg',
-            },
-          });
-        } catch {
-          // Ignore transient send errors while closing
+            })
+            .catch(() => undefined);
+        } else if (session) {
+          try {
+            session.sendRealtimeInput({
+              video: {
+                data: msg.data,
+                mimeType: 'image/jpeg',
+              },
+            });
+          } catch {
+            // Ignore transient send errors while closing
+          }
         }
         return;
       }
 
       if (
         type === 'qr_detected' &&
-        session &&
+        (session || duplexSession) &&
         liveContext &&
         typeof msg.rawCode === 'string' &&
         msg.rawCode.trim().length > 0
@@ -6531,7 +7299,10 @@ async function createApp() {
             if (resolved.items.length > 0) {
               safeSend({ type: 'items', items: resolved.items });
             }
-            session?.sendRealtimeInput({ text: resolved.contextText });
+            // Duplex 1 rejects discrete mid-session text input events; only inject on Live 1
+            if (session) {
+              session.sendRealtimeInput({ text: resolved.contextText });
+            }
           }
         } catch {
           // Ignore transient QR lookup errors

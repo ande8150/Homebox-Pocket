@@ -1,5 +1,6 @@
 export type ImageResizePreset = 'small' | 'medium' | 'large' | 'original';
 export type VoiceEngine = 'live' | 'standard';
+export type LiveModelId = 'gemini-live-1' | 'gemini-live-duplex-1';
 
 export type PrinterBrand = 'niimbot';
 export type NiimbotModelId = 'B1' | 'auto' | 'B1_PRO' | 'B21' | 'B3S' | 'D110';
@@ -53,6 +54,7 @@ export interface HomeboxSettings {
   imageResizePreset: ImageResizePreset;
   geminiModel: string;
   voiceEngine: VoiceEngine;
+  liveModel: LiveModelId;
   liveVoiceName: string;
   browserVoiceURI: string;
   itemCreationInstructions: string;
@@ -179,6 +181,7 @@ export interface HomeboxItemSummary {
   tags?: HomeboxLabel[];
   entityType?: HomeboxEntityTypeRef | null;
   entityTypeId?: string;
+  entityTypeName?: string;
   isLocation?: boolean;
   createdAt?: string;
   updatedAt?: string;

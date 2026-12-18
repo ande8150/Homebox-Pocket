@@ -13,7 +13,13 @@ import type {
   HomeboxSettings,
   PrintLabelPayload,
 } from './types/homebox';
-import { loadSettings, recordItemViewed, saveSettings } from './lib/storage';
+import {
+  loadInventoryFilterSort,
+  loadSettings,
+  recordItemViewed,
+  saveInventoryFilterSort,
+  saveSettings,
+} from './lib/storage';
 import {
   getEntityTypes,
   getLabelsTree,
@@ -49,6 +55,7 @@ import {
 import { EntityTypesManagerView } from './components/EntityTypesManagerView';
 import { AISettingsView } from './components/AISettingsView';
 import { PrinterSettingsView } from './components/PrinterSettingsView';
+import { InventoryReportView } from './components/InventoryReportView';
 import { PrintLabelModal } from './components/PrintLabelModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -84,7 +91,14 @@ export default function App() {
 
   // Cross-tab navigation states
   const [activeLocationId, setActiveLocationId] = useState<string | null>(null);
-  const [inventoryLabelFilterId, setInventoryLabelFilterId] = useState('');
+  const [inventoryLabelFilterId, setInventoryLabelFilterId] = useState(
+    () => loadInventoryFilterSort().labelId
+  );
+
+  const handleChangeInventoryLabelFilterId = useCallback((labelId: string) => {
+    setInventoryLabelFilterId(labelId);
+    saveInventoryFilterSort({ labelId });
+  }, []);
 
   // Overlays & modals
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
@@ -104,6 +118,7 @@ export default function App() {
   const [entityTypesOpen, setEntityTypesOpen] = useState(false);
   const [aiSettingsOpen, setAISettingsOpen] = useState(false);
   const [printerSettingsOpen, setPrinterSettingsOpen] = useState(false);
+  const [inventoryReportOpen, setInventoryReportOpen] = useState(false);
   const [printLabelTarget, setPrintLabelTarget] = useState<PrintLabelPayload | null>(null);
   const [bulkCreateOpen, setBulkCreateOpen] = useState(false);
   const [bulkCreateLocation, setBulkCreateLocation] = useState<{
@@ -291,6 +306,7 @@ export default function App() {
   const handleSaveSettings = (next: HomeboxSettings) => {
     const saved = saveSettings(next);
     setSettings(saved);
+    setInventoryLabelFilterId(loadInventoryFilterSort().labelId);
     setRecentlyViewedVersion((v) => v + 1);
     setRefreshNonce((n) => n + 1);
   };
@@ -321,6 +337,7 @@ export default function App() {
     setEntityTypesOpen(false);
     setAISettingsOpen(false);
     setPrinterSettingsOpen(false);
+    setInventoryReportOpen(false);
     setPrintLabelTarget(null);
     navStackRef.current = [];
     setActiveTab('inventory');
@@ -342,7 +359,7 @@ export default function App() {
 
   const navigateToLabelFilter = (labelId: string) => {
     pushCurrentNavSnapshot(activeTab, activeLocationId);
-    setInventoryLabelFilterId(labelId);
+    handleChangeInventoryLabelFilterId(labelId);
     setActiveTab('inventory');
   };
 
@@ -408,7 +425,7 @@ export default function App() {
             locationAncestorMap={locationAncestorMap}
             labelTree={labelTree}
             selectedLabelId={inventoryLabelFilterId}
-            onChangeSelectedLabelId={setInventoryLabelFilterId}
+            onChangeSelectedLabelId={handleChangeInventoryLabelFilterId}
             refreshNonce={refreshNonce}
             recentlyViewedVersion={recentlyViewedVersion}
             onRefreshGlobal={triggerRefresh}
@@ -435,6 +452,7 @@ export default function App() {
             refreshNonce={refreshNonce}
             onRefreshGlobal={triggerRefresh}
             onSelectItem={handleSelectItem}
+            onOpenScanner={() => setScannerOpen(true)}
             onGoToSettings={() => selectTab('settings')}
             onOpenAddModal={(locId) => openAddModal(locId)}
             onOpenBulkCreate={openBulkCreateModal}
@@ -451,6 +469,7 @@ export default function App() {
             loading={loadingLabels}
             onRefresh={triggerRefresh}
             onSelectLabel={navigateToLabelFilter}
+            onOpenScanner={() => setScannerOpen(true)}
             onGoToSettings={() => selectTab('settings')}
             onOpenVoice={() => setVoiceOpen(true)}
           />
@@ -464,6 +483,7 @@ export default function App() {
             onOpenEntityTypes={() => setEntityTypesOpen(true)}
             onOpenAISettings={() => setAISettingsOpen(true)}
             onOpenPrinterSettings={() => setPrinterSettingsOpen(true)}
+            onOpenInventoryReport={() => setInventoryReportOpen(true)}
             onOpenVoice={() => setVoiceOpen(true)}
           />
         )}
@@ -655,6 +675,15 @@ export default function App() {
         settings={settings}
         onSaveSettings={handleSaveSettings}
         onClose={() => setPrinterSettingsOpen(false)}
+      />
+
+      <InventoryReportView
+        open={inventoryReportOpen}
+        settings={settings}
+        locationTree={locationTree}
+        locationAncestorMap={locationAncestorMap}
+        labelTree={labelTree}
+        onClose={() => setInventoryReportOpen(false)}
       />
 
       <PrintLabelModal
