@@ -17,17 +17,19 @@ import {
 import type { HomeboxSettings } from '../types/homebox';
 import {
   extractAssetIdFromScannedCode,
-  resolveScannedCodeToItemId,
+  resolveScannedCode,
 } from '../lib/homeboxApi';
 import { useBackHandler } from '../hooks/useBackNavigation';
 
 interface QRScannerModalProps {
   open: boolean;
-  mode?: 'lookup' | 'capture-asset-id';
+  mode?: 'lookup' | 'capture-asset-id' | 'select-location';
   settings?: HomeboxSettings;
+  blockedLocationIds?: Set<string>;
   onClose: () => void;
   onItemFound?: (itemId: string) => void;
   onLocationFound?: (locationId: string) => void;
+  onLocationScanned?: (locationId: string, locationName?: string) => void;
   onAssetIdScanned?: (assetId: string, rawCode: string) => void;
 }
 
@@ -126,9 +128,11 @@ export function QRScannerModal({
   open,
   mode = 'lookup',
   settings,
+  blockedLocationIds,
   onClose,
   onItemFound,
   onLocationFound,
+  onLocationScanned,
   onAssetIdScanned,
 }: QRScannerModalProps) {
   const reactId = useId();
@@ -142,6 +146,7 @@ export function QRScannerModal({
   const [resolving, setResolving] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState('');
+  const [scanRestartNonce, setScanRestartNonce] = useState(0);
 
   const [availableCameras, setAvailableCameras] = useState<CameraOption[]>([]);
   const [selectedCameraId, setSelectedCameraId] = useState<string>('auto');
@@ -151,6 +156,7 @@ export function QRScannerModal({
   const [torchOn, setTorchOn] = useState(false);
 
   const isCaptureMode = mode === 'capture-asset-id';
+  const isSelectLocationMode = mode === 'select-location';
 
   useBackHandler(open, onClose);
 
@@ -258,20 +264,41 @@ export function QRScannerModal({
         return;
       }
 
-      // Recognize printed Homebox location URLs (e.g., https://server/location/<uuid>)
-      const locUrlMatch = decodedText.match(
-        /\/locations?\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i
-      );
-      if (locUrlMatch?.[1] && onLocationFound) {
-        onLocationFound(locUrlMatch[1]);
+      // Always resolve against Homebox live so entities converted between Item and
+      // Location open in the page layout matching their current type, not the QR URL path.
+      const resolved = await resolveScannedCode(settings, decodedText);
+      if (isSelectLocationMode) {
+        if (!resolved) {
+          setLookupError(`No Homebox location or tote matched "${decodedText}".`);
+          handlingScanRef.current = false;
+          return;
+        }
+        if (resolved.kind !== 'location') {
+          setLookupError(
+            `"${resolved.name || decodedText}" is an Item, not a Location or Tote.`
+          );
+          handlingScanRef.current = false;
+          return;
+        }
+        if (blockedLocationIds?.has(resolved.id)) {
+          setLookupError(
+            `"${resolved.name || 'That location'}" cannot be set as its own parent.`
+          );
+          handlingScanRef.current = false;
+          return;
+        }
+        onLocationScanned?.(resolved.id, resolved.name);
         return;
       }
 
-      const itemId = await resolveScannedCodeToItemId(settings, decodedText);
-      if (itemId) {
-        onItemFound?.(itemId);
+      if (resolved) {
+        if (resolved.kind === 'location' && onLocationFound) {
+          onLocationFound(resolved.id);
+        } else {
+          onItemFound?.(resolved.id);
+        }
       } else {
-        setLookupError(`No Homebox item matched "${decodedText}".`);
+        setLookupError(`No Homebox item or location matched "${decodedText}".`);
         handlingScanRef.current = false;
       }
     } catch (err) {
@@ -504,7 +531,7 @@ export function QRScannerModal({
       window.clearTimeout(timer);
       void stopScanner();
     };
-  }, [open, readerElementId, selectedCameraId, stopScanner]);
+  }, [open, readerElementId, selectedCameraId, scanRestartNonce, stopScanner]);
 
   if (!open) return null;
 
@@ -529,13 +556,17 @@ export function QRScannerModal({
       <div className="w-full sm:max-w-md max-h-[94dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#14171D] border-t sm:border border-white/[0.1] overflow-hidden shadow-2xl">
         <div className="px-5 py-4 flex items-center justify-between border-b border-white/[0.07] shrink-0">
           <div className="flex items-center gap-2.5">
-            {isCaptureMode ? (
+            {isCaptureMode || isSelectLocationMode ? (
               <QrCode size={19} className="text-amber-400" />
             ) : (
               <Camera size={19} className="text-amber-400" />
             )}
             <h2 className="text-base font-bold text-[#F3F5F8]">
-              {isCaptureMode ? 'Scan Asset ID Label' : 'Scan Asset QR / Barcode'}
+              {isCaptureMode
+                ? 'Scan Asset ID Label'
+                : isSelectLocationMode
+                  ? 'Scan Parent Location QR'
+                  : 'Scan Asset QR / Barcode'}
             </h2>
           </div>
           <button
@@ -552,6 +583,11 @@ export function QRScannerModal({
           {isCaptureMode && (
             <p className="text-xs text-[#9AA2B1] leading-relaxed">
               Point your camera at a pre-printed Homebox QR label to automatically assign its Asset ID to this item.
+            </p>
+          )}
+          {isSelectLocationMode && (
+            <p className="text-xs text-[#9AA2B1] leading-relaxed">
+              Point your camera at a Location or Tote QR label to set it as the parent location.
             </p>
           )}
 
@@ -578,7 +614,11 @@ export function QRScannerModal({
             {resolving && (
               <div className="absolute inset-0 bg-[#0B0D10]/90 flex flex-col items-center justify-center gap-2.5 z-20">
                 <Loader2 size={28} className="animate-spin text-amber-400" />
-                <p className="text-sm font-medium text-[#F3F5F8]">Opening Homebox item...</p>
+                <p className="text-sm font-medium text-[#F3F5F8]">
+                  {isSelectLocationMode
+                    ? 'Looking up Homebox location...'
+                    : 'Looking up Homebox record...'}
+                </p>
               </div>
             )}
 
@@ -696,16 +736,27 @@ export function QRScannerModal({
           )}
 
           {lookupError && (
-            <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 p-3 flex items-center gap-2 text-xs text-rose-200">
-              <AlertCircle size={16} className="text-rose-400 shrink-0" />
-              <span>{lookupError}</span>
+            <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 p-3 flex items-center justify-between gap-2.5 text-xs text-rose-200">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle size={16} className="text-rose-400 shrink-0" />
+                <span>{lookupError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScanRestartNonce((n) => n + 1)}
+                className="min-h-[34px] px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 text-rose-100 font-semibold whitespace-nowrap shrink-0 transition-colors"
+              >
+                Scan Again
+              </button>
             </div>
           )}
 
           {/* Manual Asset ID / QR URL Fallback */}
           <form onSubmit={handleManualSubmit} className="space-y-2">
             <label className="block text-xs font-medium text-[#8E96A4]">
-              Or enter an Asset ID or Homebox URL
+              {isSelectLocationMode
+                ? 'Or enter a Location / Tote Asset ID or Homebox URL'
+                : 'Or enter an Asset ID or Homebox URL'}
             </label>
             <div className="flex gap-2">
               <input
@@ -720,8 +771,8 @@ export function QRScannerModal({
                 disabled={resolving || !manualCode.trim()}
                 className="min-h-[44px] px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0B0D10] font-semibold text-sm flex items-center gap-1.5 disabled:opacity-50"
               >
-                {isCaptureMode ? <Check size={15} /> : <Search size={15} />}
-                {isCaptureMode ? 'Assign' : 'Open'}
+                {isCaptureMode || isSelectLocationMode ? <Check size={15} /> : <Search size={15} />}
+                {isCaptureMode ? 'Assign' : isSelectLocationMode ? 'Select' : 'Open'}
               </button>
             </div>
           </form>

@@ -25,8 +25,8 @@ import {
   findLocationTreeNode,
   flattenLabelTree,
   formatLocationPathLabel,
-  isToteLocationNode,
 } from '../lib/treeUtils';
+import { LocationPickerField } from './LocationPickerField';
 import { fetchInventoryReportData } from '../lib/homeboxApi';
 import {
   generateInventoryCsv,
@@ -43,35 +43,6 @@ interface InventoryReportViewProps {
   locationAncestorMap: Map<string, HomeboxLocationTreeNode[]>;
   labelTree: HomeboxLabelTreeNode[];
   onClose: () => void;
-}
-
-interface FlatLocationOption {
-  id: string;
-  name: string;
-  depth: number;
-  isTote: boolean;
-}
-
-function flattenLocationOptions(
-  nodes: HomeboxLocationTreeNode[],
-  depth = 0
-): FlatLocationOption[] {
-  const out: FlatLocationOption[] = [];
-  const sorted = [...nodes].sort((a, b) =>
-    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
-  );
-  for (const node of sorted) {
-    out.push({
-      id: node.id,
-      name: node.name,
-      depth,
-      isTote: isToteLocationNode(node),
-    });
-    if (node.children && node.children.length > 0) {
-      out.push(...flattenLocationOptions(node.children, depth + 1));
-    }
-  }
-  return out;
 }
 
 export function InventoryReportView({
@@ -110,11 +81,6 @@ export function InventoryReportView({
   }, [onClose]);
 
   useBackHandler(open, handleClose);
-
-  const locationOptions = useMemo(
-    () => flattenLocationOptions(locationTree),
-    [locationTree]
-  );
 
   const labelOptions = useMemo(() => flattenLabelTree(labelTree), [labelTree]);
 
@@ -436,20 +402,17 @@ export function InventoryReportView({
                 <FolderTree size={14} className="text-amber-400" />
                 <span>Location or Tote</span>
               </label>
-              <select
+              <LocationPickerField
                 id="report-location-filter"
                 value={selectedLocationId}
-                onChange={(e) => setSelectedLocationId(e.target.value)}
+                onChange={setSelectedLocationId}
+                locationTree={locationTree}
+                locationAncestorMap={locationAncestorMap}
                 disabled={isExporting}
-                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#0B0D10] border border-white/[0.1] text-sm text-[#F3F5F8] focus:outline-none focus:border-amber-500/60 disabled:opacity-60"
-              >
-                <option value="">All Locations &amp; Totes</option>
-                {locationOptions.map((loc) => (
-                  <option key={loc.id} value={loc.id}>
-                    {`${'\u2014 '.repeat(loc.depth)}${loc.name}${loc.isTote ? ' (Tote)' : ''}`}
-                  </option>
-                ))}
-              </select>
+                emptyLabel="All Locations & Totes"
+                pickerTitle="Filter Report by Location / Tote"
+                surfaceClassName="bg-[#0B0D10]"
+              />
               <p className="text-[11px] text-[#7D8596]">
                 Selecting a location automatically includes all nested sub-locations and totes.
               </p>

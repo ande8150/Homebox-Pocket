@@ -11,6 +11,30 @@ export interface AppRelease {
  */
 export const APP_RELEASES: AppRelease[] = [
   {
+    version: '1.20.3',
+    date: 'Dec 18, 2026',
+    changes: [
+      'Added a QR code scan button on the right side of the Parent Location / Tote field (matching the Asset ID scan button) when editing items or locations, adding new items, bulk moving, and bulk creating so you can scan any location or tote label to assign it instantly.',
+      'Added a Scan Again button to the QR scanner whenever a scan needs a quick retry (such as scanning an Item instead of a Location or Tote).',
+    ],
+  },
+  {
+    version: '1.20.2',
+    date: 'Dec 18, 2026',
+    changes: [
+      'Updated QR code scanning (and Live Camera QR detection) to extract the entity UUID or Asset ID and look up its current type directly from Homebox instead of relying on the /item/ or /location/ path printed in the QR URL.',
+      'Scanning older printed labels for items that were later converted into locations or totes (or vice versa) now automatically opens the correct Location or Item page layout.',
+    ],
+  },
+  {
+    version: '1.20.1',
+    date: 'Dec 18, 2026',
+    changes: [
+      'Replaced long flat location dropdowns with a hierarchical, searchable location picker when adding new items, editing or moving existing items and locations, bulk creating, and filtering inventory or reports.',
+      'Shows top-level locations first with tap-to-expand sub-locations and totes, full breadcrumb path previews, and an instant search box to narrow down any nested location or tote.',
+    ],
+  },
+  {
     version: '1.20.0',
     date: 'Dec 17, 2026',
     changes: [

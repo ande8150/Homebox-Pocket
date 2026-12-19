@@ -19,6 +19,7 @@ import type {
   HomeboxLabel,
   HomeboxLabelTreeNode,
   HomeboxLocationSummary,
+  HomeboxLocationTreeNode,
   HomeboxSettings,
 } from '../types/homebox';
 import {
@@ -47,6 +48,7 @@ import {
 } from '../lib/offlineQueue';
 import { useBackHandler } from '../hooks/useBackNavigation';
 import { CameraCaptureModal } from './CameraCaptureModal';
+import { LocationPickerField } from './LocationPickerField';
 import { QRScannerModal } from './QRScannerModal';
 
 const MAX_ITEM_PHOTOS = 10;
@@ -69,6 +71,8 @@ interface AddItemModalProps {
   open: boolean;
   settings: HomeboxSettings;
   locations: HomeboxLocationSummary[];
+  locationTree?: HomeboxLocationTreeNode[];
+  locationAncestorMap?: Map<string, HomeboxLocationTreeNode[]>;
   labelTree: HomeboxLabelTreeNode[];
   entityTypes: HomeboxEntityType[];
   defaultLocationId?: string;
@@ -83,6 +87,8 @@ export function AddItemModal({
   open,
   settings,
   locations,
+  locationTree = [],
+  locationAncestorMap,
   labelTree,
   entityTypes,
   defaultLocationId = '',
@@ -967,20 +973,18 @@ export function AddItemModal({
               <label className="block text-xs font-medium text-[#9AA2B1] mb-1.5">
                 {isLocationEntity ? 'Parent Location' : 'Location / Tote'}
               </label>
-              <select
+              <LocationPickerField
                 value={locationId}
-                onChange={(e) => setLocationId(e.target.value)}
-                className="w-full min-h-[48px] px-3 rounded-xl bg-[#0B0D10] border border-white/[0.08] text-sm text-[#F3F5F8] focus:outline-none focus:border-amber-500/60"
-              >
-                <option value="">
-                  {isLocationEntity ? 'Top-level (No Parent)' : 'Unassigned'}
-                </option>
-                {locations.map((loc) => (
-                  <option key={loc.id} value={loc.id}>
-                    {loc.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setLocationId}
+                settings={settings}
+                locations={locations}
+                locationTree={locationTree}
+                locationAncestorMap={locationAncestorMap}
+                disabled={submitting || identifying}
+                emptyLabel={isLocationEntity ? 'Top-level (No Parent)' : 'Unassigned'}
+                pickerTitle={isLocationEntity ? 'Select Parent Location' : 'Select Location / Tote'}
+                surfaceClassName="bg-[#0B0D10]"
+              />
             </div>
 
             <div>

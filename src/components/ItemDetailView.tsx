@@ -57,6 +57,7 @@ import { HomeboxImage } from './HomeboxImage';
 import { ImageLightbox } from './ImageLightbox';
 import type { LightboxImageItem } from './ImageLightbox';
 import { LocationBreadcrumb, resolveLocationTrail } from './LocationBreadcrumb';
+import { LocationPickerField } from './LocationPickerField';
 import { QRScannerModal } from './QRScannerModal';
 import { useBackHandler } from '../hooks/useBackNavigation';
 
@@ -689,18 +690,6 @@ export function ItemDetailView({
     return blocked;
   }, [item?.id, isLocationEntity, locationTree]);
 
-  const selectableParentLocations = useMemo(() => {
-    return locations
-      .filter((loc) => !blockedParentLocationIds.has(loc.id))
-      .map((loc) => {
-        const trail = locationAncestorMap.get(loc.id);
-        const pathLabel =
-          trail && trail.length > 0 ? trail.map((t) => t.name).join(' › ') : loc.name;
-        return { ...loc, pathLabel };
-      })
-      .sort((a, b) => a.pathLabel.localeCompare(b.pathLabel, undefined, { numeric: true }));
-  }, [locations, blockedParentLocationIds, locationAncestorMap]);
-
   const openLightboxForAttachment = (attachmentId?: string) => {
     if (!attachmentId || lightboxImages.length === 0) return;
     const idx = lightboxImages.findIndex((img) => img.attachmentId === attachmentId);
@@ -956,20 +945,21 @@ export function ItemDetailView({
                 <label className="block text-xs font-medium text-[#9AA2B1] mb-1.5">
                   {isLocationEntity ? 'Parent Location' : 'Parent Location / Tote'}
                 </label>
-                <select
+                <LocationPickerField
                   value={locationId}
-                  onChange={(e) => setLocationId(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#14171D] border border-white/[0.08] text-sm text-[#F3F5F8] focus:outline-none focus:border-amber-500/60"
-                >
-                  <option value="">
-                    {isLocationEntity ? 'Top-level (No Parent)' : 'Unassigned'}
-                  </option>
-                  {selectableParentLocations.map((loc) => (
-                    <option key={loc.id} value={loc.id}>
-                      {loc.pathLabel}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setLocationId}
+                  settings={settings}
+                  locations={locations}
+                  locationTree={locationTree}
+                  locationAncestorMap={locationAncestorMap}
+                  blockedIds={blockedParentLocationIds}
+                  disabled={savingForm}
+                  emptyLabel={isLocationEntity ? 'Top-level (No Parent)' : 'Unassigned'}
+                  pickerTitle={
+                    isLocationEntity ? 'Select Parent Location' : 'Select Location / Tote'
+                  }
+                  surfaceClassName="bg-[#14171D]"
+                />
               </div>
 
               {!isLocationEntity && (

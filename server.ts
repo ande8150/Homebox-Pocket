@@ -1596,60 +1596,364 @@ interface ServerQrResolution {
 }
 
 const SERVER_UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SERVER_ASSET_CODE_RE = /^[A-Z0-9]{1,8}[-_][A-Z0-9]{2,12}$/i;
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
-function parseServerHomeboxQr(rawCode: string): {
-  kind: 'item' | 'location' | 'asset' | 'unknown';
-  id: string;
-} {
+interface ExtractedQrIdentifiers {
+  uuid: string;
+  assetId: string;
+}
+
+function normalizeQrAssetCode(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^(?:asset:|hbox:|id:|#+)/i, '')
+    .replace(/[\u2010-\u2015\u2212-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
+ * Extracts entity UUID and/or Asset ID from any Homebox QR code or URL without
+ * assuming whether the entity is currently an Item or a Location.
+ */
+function extractQrIdentifiers(rawCode: string): ExtractedQrIdentifiers {
   const raw = rawCode.trim();
-  if (!raw) return { kind: 'unknown', id: '' };
+  if (!raw) return { uuid: '', assetId: '' };
 
-  if (SERVER_UUID_RE.test(raw)) {
-    return { kind: 'item', id: raw };
-  }
+  const uuidMatch = raw.match(SERVER_UUID_RE);
+  const uuid = uuidMatch ? uuidMatch[0] : '';
+  let assetId = '';
 
   try {
     const url = new URL(raw);
     const segments = url.pathname
       .split('/')
-      .map((s) => decodeURIComponent(s).trim())
+      .map((s) => {
+        try {
+          return decodeURIComponent(s).trim();
+        } catch {
+          return s.trim();
+        }
+      })
       .filter(Boolean);
 
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i].toLowerCase();
       const next = segments[i + 1] || '';
-      if ((seg === 'location' || seg === 'locations') && SERVER_UUID_RE.test(next)) {
-        return { kind: 'location', id: next };
-      }
-      if ((seg === 'item' || seg === 'items' || seg === 'entities') && SERVER_UUID_RE.test(next)) {
-        return { kind: 'item', id: next };
-      }
-      if ((seg === 'a' || seg === 'asset' || seg === 'assets') && next) {
-        return { kind: 'asset', id: next };
+      if (!next || SERVER_UUID_RE.test(next)) continue;
+      if (
+        seg === 'a' ||
+        seg === 'asset' ||
+        seg === 'assets' ||
+        seg === 'l' ||
+        seg === 'item' ||
+        seg === 'items' ||
+        seg === 'location' ||
+        seg === 'locations' ||
+        seg === 'entity' ||
+        seg === 'entities'
+      ) {
+        assetId = normalizeQrAssetCode(next);
+        break;
       }
     }
 
-    const qAsset = url.searchParams.get('assetId') || url.searchParams.get('asset');
-    if (qAsset && qAsset.trim()) {
-      return { kind: 'asset', id: qAsset.trim() };
+    if (!assetId) {
+      const qAsset =
+        url.searchParams.get('assetId') ||
+        url.searchParams.get('asset_id') ||
+        url.searchParams.get('asset') ||
+        url.searchParams.get('id');
+      if (qAsset && qAsset.trim() && !SERVER_UUID_RE.test(qAsset.trim())) {
+        assetId = normalizeQrAssetCode(qAsset);
+      }
+    }
+
+    if (!assetId && !uuid && segments.length > 0) {
+      const last = segments[segments.length - 1];
+      if (last && !SERVER_UUID_RE.test(last)) {
+        assetId = normalizeQrAssetCode(last);
+      }
     }
   } catch {
-    // Not a URL — check short paths or asset IDs
+    // Not a full URL — extract bare asset ID / item number if not a bare UUID
+    if (!uuid) {
+      const shortPathMatch = raw.match(
+        /\/(?:a|assets?|l|items?|locations?|entit(?:y|ies))\/([^/?#]+)/i
+      );
+      if (shortPathMatch?.[1] && !SERVER_UUID_RE.test(shortPathMatch[1])) {
+        assetId = normalizeQrAssetCode(shortPathMatch[1]);
+      } else {
+        assetId = normalizeQrAssetCode(raw);
+      }
+    }
   }
 
-  const assetMatch = raw.match(/^(?:asset:|hbox:|id:)?([A-Z0-9]{1,8}[-_][A-Z0-9]{2,12})$/i);
-  if (assetMatch?.[1] && SERVER_ASSET_CODE_RE.test(assetMatch[1])) {
-    return { kind: 'asset', id: assetMatch[1] };
+  return { uuid, assetId };
+}
+
+interface LiveQrEntityLookupResult {
+  kind: 'item' | 'location';
+  id: string;
+  name: string;
+  assetId: string;
+  entityTypeName: string;
+  entity: Record<string, unknown>;
+}
+
+/**
+ * Resolves a scanned Homebox QR code (UUID URL, /a/<assetId>, or raw Asset ID)
+ * against the live Homebox API and classifies it by its CURRENT entity type
+ * (Location/Tote vs Item) rather than trusting the URL path printed on the label.
+ */
+async function resolveLiveHomeboxEntityForQr(
+  baseUrl: string,
+  token: string,
+  mode: HomeboxApiMode,
+  rawCode: string,
+  preloadedLocations?: SimpleLocation[]
+): Promise<LiveQrEntityLookupResult | null> {
+  const cleanedRaw = rawCode.trim().slice(0, 500);
+  if (!cleanedRaw) return null;
+
+  const { uuid, assetId } = extractQrIdentifiers(cleanedRaw);
+  if (!uuid && !assetId) return null;
+
+  let entityTypesById = new Map<string, CachedEntityType>();
+  let entityTypesList: CachedEntityType[] = [];
+  if (mode === 'entities') {
+    const catalog = await getEntityTypesCatalog(baseUrl, token);
+    entityTypesById = catalog.byId;
+    entityTypesList = catalog.list;
   }
 
-  const numAssetMatch = raw.match(/^(?:asset:|#)?(\d{1,6}-\d{1,6})$/i);
-  if (numAssetMatch?.[1]) {
-    return { kind: 'asset', id: numAssetMatch[1] };
+  const classifyLiveEntity = (
+    rawObj: Record<string, unknown>,
+    fallbackKind: 'item' | 'location'
+  ): LiveQrEntityLookupResult => {
+    const normalized = (
+      mode === 'entities'
+        ? normalizeEntityToItem(rawObj, entityTypesById)
+        : normalizeEntityToItem(rawObj)
+    ) as Record<string, unknown>;
+    const isLoc =
+      mode === 'entities'
+        ? isContainerOrToteEntity(normalized, entityTypesById)
+        : fallbackKind === 'location';
+    const resolvedType =
+      mode === 'entities' ? resolveEntityType(normalized, entityTypesById) : undefined;
+    const id = String(normalized.id || rawObj.id || '');
+    const name = String(normalized.name || (isLoc ? 'Location' : 'Untitled Item'));
+    const resolvedAssetId = normalized.assetId ? String(normalized.assetId).trim() : '';
+    const entityTypeName =
+      resolvedType?.name ||
+      (typeof normalized.entityTypeName === 'string' && normalized.entityTypeName) ||
+      (isLoc ? 'Location' : 'Item');
+    return {
+      kind: isLoc ? 'location' : 'item',
+      id,
+      name,
+      assetId: resolvedAssetId,
+      entityTypeName,
+      entity: normalized,
+    };
+  };
+
+  const fetchAuthoritativeById = async (
+    targetId: string,
+    preferKind?: 'item' | 'location'
+  ): Promise<LiveQrEntityLookupResult | null> => {
+    if (!targetId) return null;
+    if (mode === 'entities') {
+      const entRes = await homeboxJsonFetch(
+        baseUrl,
+        token,
+        `entities/${encodeURIComponent(targetId)}`
+      );
+      if (entRes.ok && entRes.data && typeof entRes.data === 'object') {
+        return classifyLiveEntity(entRes.data as Record<string, unknown>, preferKind || 'item');
+      }
+      return null;
+    }
+
+    // Legacy Homebox (<= v0.25): probe both endpoints so converted/moved IDs always resolve cleanly
+    const [itemRes, locRes] = await Promise.all([
+      homeboxJsonFetch(baseUrl, token, `items/${encodeURIComponent(targetId)}`),
+      homeboxJsonFetch(baseUrl, token, `locations/${encodeURIComponent(targetId)}`),
+    ]);
+    if (preferKind === 'location') {
+      if (locRes.ok && locRes.data && typeof locRes.data === 'object') {
+        return classifyLiveEntity(locRes.data as Record<string, unknown>, 'location');
+      }
+      if (itemRes.ok && itemRes.data && typeof itemRes.data === 'object') {
+        return classifyLiveEntity(itemRes.data as Record<string, unknown>, 'item');
+      }
+    } else {
+      if (itemRes.ok && itemRes.data && typeof itemRes.data === 'object') {
+        return classifyLiveEntity(itemRes.data as Record<string, unknown>, 'item');
+      }
+      if (locRes.ok && locRes.data && typeof locRes.data === 'object') {
+        return classifyLiveEntity(locRes.data as Record<string, unknown>, 'location');
+      }
+    }
+    return null;
+  };
+
+  // 1. Direct UUID lookup — always resolves live entity type regardless of /item/ vs /location/ URL
+  if (uuid) {
+    const byUuid = await fetchAuthoritativeById(uuid);
+    if (byUuid) return byUuid;
   }
 
-  return { kind: 'unknown', id: '' };
+  // 2. Asset ID / item number lookup across both Items and Locations/Totes
+  if (assetId) {
+    // 2a. Try direct Homebox /api/v1/assets/{assetId} endpoint first
+    const assetRes = await homeboxJsonFetch(
+      baseUrl,
+      token,
+      `assets/${encodeURIComponent(assetId)}`
+    );
+    if (assetRes.ok && assetRes.data) {
+      const rawData = assetRes.data as Record<string, unknown> | Array<Record<string, unknown>>;
+      const firstEntry = Array.isArray(rawData)
+        ? rawData[0]
+        : Array.isArray((rawData as Record<string, unknown>).items)
+          ? ((rawData as Record<string, unknown>).items as Array<Record<string, unknown>>)[0]
+          : rawData;
+      if (firstEntry && typeof firstEntry === 'object' && 'id' in firstEntry) {
+        const entryObj = firstEntry as Record<string, unknown>;
+        const matchedId = String(entryObj.id || '').trim();
+        if (matchedId) {
+          // Re-fetch authoritative entity record in entities mode so we always see the latest entityType/isLocation
+          const live = await fetchAuthoritativeById(matchedId);
+          if (live) return live;
+          return classifyLiveEntity(entryObj, 'item');
+        }
+      }
+    }
+
+    // 2b. Search both items AND locations/totes (handles locations/totes omitted from /assets/{id})
+    const compactTarget = assetId.replace(/[^a-z0-9]/gi, '').toLowerCase();
+    const numTarget = canonicalNumberKey(assetId);
+
+    const loadCandidateLocations = async (): Promise<Array<{ id: string; assetId: string; raw?: Record<string, unknown> }>> => {
+      if (preloadedLocations && preloadedLocations.length > 0) {
+        return preloadedLocations.map((l) => ({
+          id: l.id,
+          assetId: l.assetId || '',
+        }));
+      }
+      if (mode === 'entities') {
+        const combined = new Map<string, { id: string; assetId: string; raw?: Record<string, unknown> }>();
+        const locEntities = await fetchAllEntitiesByQuery(baseUrl, token, 'entities?isLocation=true');
+        for (const ent of locEntities) {
+          const id = ent.id ? String(ent.id) : '';
+          if (id) {
+            combined.set(id, {
+              id,
+              assetId: ent.assetId ? String(ent.assetId).trim() : '',
+              raw: ent,
+            });
+          }
+        }
+        const nonLocationToteTypes = entityTypesList.filter(
+          (t) => isToteEntityTypeName(t.name) && t.isLocation !== true
+        );
+        for (const toteType of nonLocationToteTypes) {
+          const toteEnts = await fetchAllEntitiesByQuery(
+            baseUrl,
+            token,
+            `entities?entityTypeIds=${encodeURIComponent(toteType.id)}`
+          );
+          for (const ent of toteEnts) {
+            const id = ent.id ? String(ent.id) : '';
+            if (id && !combined.has(id)) {
+              combined.set(id, {
+                id,
+                assetId: ent.assetId ? String(ent.assetId).trim() : '',
+                raw: ent,
+              });
+            }
+          }
+        }
+        return Array.from(combined.values());
+      }
+
+      const locRes = await homeboxJsonFetch(baseUrl, token, 'locations');
+      if (!locRes.ok) return [];
+      return unwrapArrayResponse(locRes.data)
+        .filter((l) => l && typeof l === 'object' && 'id' in l)
+        .map((l) => {
+          const obj = l as Record<string, unknown>;
+          return {
+            id: String(obj.id || ''),
+            assetId: obj.assetId ? String(obj.assetId).trim() : '',
+            raw: obj,
+          };
+        });
+    };
+
+    const [searchedItems, candidateLocations] = await Promise.all([
+      searchHomeboxItems(baseUrl, token, mode, { q: assetId, pageSize: 25 }),
+      loadCandidateLocations(),
+    ]);
+
+    const matchesExactCompact = (candidateAsset?: string) => {
+      if (!candidateAsset) return false;
+      const clean = candidateAsset.trim();
+      if (!clean || clean === '000-000' || clean === '0') return false;
+      return clean.replace(/[^a-z0-9]/gi, '').toLowerCase() === compactTarget;
+    };
+
+    const matchesCanonicalNum = (candidateAsset?: string) => {
+      if (!numTarget || !candidateAsset) return false;
+      const clean = candidateAsset.trim();
+      if (!clean || clean === '000-000' || clean === '0') return false;
+      return canonicalNumberKey(clean) === numTarget;
+    };
+
+    // Priority 1: Exact compact Asset ID match across locations/totes or items
+    const exactLoc = candidateLocations.find((l) => matchesExactCompact(l.assetId));
+    if (exactLoc) {
+      const live = await fetchAuthoritativeById(exactLoc.id, 'location');
+      if (live) return live;
+      if (exactLoc.raw) return classifyLiveEntity(exactLoc.raw, 'location');
+    }
+
+    const exactItem = searchedItems.find((it) =>
+      matchesExactCompact(it.assetId ? String(it.assetId) : '')
+    );
+    if (exactItem?.id) {
+      const live = await fetchAuthoritativeById(String(exactItem.id), 'item');
+      if (live) return live;
+      return classifyLiveEntity(exactItem, 'item');
+    }
+
+    // Priority 2: Numeric canonical Asset ID match (e.g., "37" matches "000-037")
+    const numLoc = candidateLocations.find((l) => matchesCanonicalNum(l.assetId));
+    if (numLoc) {
+      const live = await fetchAuthoritativeById(numLoc.id, 'location');
+      if (live) return live;
+      if (numLoc.raw) return classifyLiveEntity(numLoc.raw, 'location');
+    }
+
+    const numItem = searchedItems.find((it) =>
+      matchesCanonicalNum(it.assetId ? String(it.assetId) : '')
+    );
+    if (numItem?.id) {
+      const live = await fetchAuthoritativeById(String(numItem.id), 'item');
+      if (live) return live;
+      return classifyLiveEntity(numItem, 'item');
+    }
+
+    // Priority 3: Single unambiguous search hit fallback
+    if (searchedItems.length === 1 && searchedItems[0].id) {
+      const live = await fetchAuthoritativeById(String(searchedItems[0].id), 'item');
+      if (live) return live;
+      return classifyLiveEntity(searchedItems[0], 'item');
+    }
+  }
+
+  return null;
 }
 
 async function resolveHomeboxQrOnServer(
@@ -1662,17 +1966,21 @@ async function resolveHomeboxQrOnServer(
   const cleanedRaw = rawCode.trim().slice(0, 500);
   if (!cleanedRaw) return null;
 
-  const parsed = parseServerHomeboxQr(cleanedRaw);
-  if (parsed.kind === 'unknown' || !parsed.id) return null;
+  const live = await resolveLiveHomeboxEntityForQr(
+    baseUrl,
+    token,
+    mode,
+    cleanedRaw,
+    locations
+  );
+  if (!live) return null;
 
-  const resolveLocationMatch = async (locId: string): Promise<ServerQrResolution | null> => {
-    const matchedLoc = locations.find((l) => l.id.toLowerCase() === locId.toLowerCase());
-    if (!matchedLoc) return null;
+  if (live.kind === 'location') {
     const locItems = await searchHomeboxItems(baseUrl, token, mode, {
-      locationId: matchedLoc.id,
+      locationId: live.id,
       pageSize: 50,
     });
-    const locInfo = resolveLocationHierarchy(locations, matchedLoc.id, matchedLoc.name);
+    const locInfo = resolveLocationHierarchy(locations, live.id, live.name);
     const previewNames = locItems
       .slice(0, 12)
       .map((it) => String(it.name || 'Untitled'))
@@ -1680,108 +1988,32 @@ async function resolveHomeboxQrOnServer(
     return {
       qrMatch: {
         kind: 'location',
-        id: matchedLoc.id,
-        name: locInfo.fullPath || matchedLoc.name,
+        id: live.id,
+        name: locInfo.fullPath || live.name,
         rawCode: cleanedRaw,
       },
       items: locItems,
-      contextText: `[HOMEBOX_QR_RESOLVED] Exact Homebox location QR code detected: "${locInfo.name}" (Full path: "${locInfo.fullPath}", ${locItems.length} item${locItems.length === 1 ? '' : 's'}${previewNames ? `: ${previewNames}` : ''}).`,
+      contextText: `[HOMEBOX_QR_RESOLVED] Exact Homebox location QR code detected: "${locInfo.name || live.name}" (Full path: "${locInfo.fullPath || live.name}", ${locItems.length} item${locItems.length === 1 ? '' : 's'}${previewNames ? `: ${previewNames}` : ''}).`,
     };
+  }
+
+  const itemObj = live.entity;
+  const loc = (itemObj.location || itemObj.parent) as
+    | { id?: string; name?: string }
+    | null
+    | undefined;
+  const locInfo = resolveLocationHierarchy(locations, loc?.id, loc?.name);
+  const qty = typeof itemObj.quantity === 'number' ? itemObj.quantity : 1;
+  return {
+    qrMatch: {
+      kind: 'item',
+      id: live.id,
+      name: live.name,
+      rawCode: cleanedRaw,
+    },
+    items: [itemObj],
+    contextText: `[HOMEBOX_QR_RESOLVED] Exact Homebox item QR code detected: "${live.name}" (item_id: ${live.id}, quantity: ${qty}, stored in "${locInfo.fullPath}"${live.assetId ? `, assetId: ${live.assetId}` : ''}). Treat this as an authoritative exact match.`,
   };
-
-  if (parsed.kind === 'location') {
-    return resolveLocationMatch(parsed.id);
-  }
-
-  if (parsed.kind === 'item') {
-    const itemRes = await fetchHomeboxItemById(baseUrl, token, mode, parsed.id);
-    if (itemRes.ok && itemRes.data && typeof itemRes.data === 'object') {
-      const itemObj = itemRes.data as Record<string, unknown>;
-      const loc = (itemObj.location || itemObj.parent) as
-        | { id?: string; name?: string }
-        | null
-        | undefined;
-      const locInfo = resolveLocationHierarchy(locations, loc?.id, loc?.name);
-      const itemName = String(itemObj.name || 'Untitled Item');
-      const qty = typeof itemObj.quantity === 'number' ? itemObj.quantity : 1;
-      const assetId = itemObj.assetId ? String(itemObj.assetId) : '';
-      return {
-        qrMatch: {
-          kind: 'item',
-          id: String(itemObj.id || parsed.id),
-          name: itemName,
-          rawCode: cleanedRaw,
-        },
-        items: [itemObj],
-        contextText: `[HOMEBOX_QR_RESOLVED] Exact Homebox item QR code detected: "${itemName}" (item_id: ${String(itemObj.id || parsed.id)}, quantity: ${qty}, stored in "${locInfo.fullPath}"${assetId ? `, assetId: ${assetId}` : ''}). Treat this as an authoritative exact match.`,
-      };
-    }
-
-    // Bare UUID fallback: check if it matches a known location ID
-    const asLoc = await resolveLocationMatch(parsed.id);
-    if (asLoc) return asLoc;
-    return null;
-  }
-
-  if (parsed.kind === 'asset') {
-    // 1. Try direct Homebox v1 asset lookup (/api/v1/assets/{assetId})
-    const assetRes = await homeboxJsonFetch(
-      baseUrl,
-      token,
-      `assets/${encodeURIComponent(parsed.id)}`
-    );
-    let matchedItem: Record<string, unknown> | null = null;
-    if (assetRes.ok && assetRes.data) {
-      const rawData = assetRes.data as Record<string, unknown> | Array<Record<string, unknown>>;
-      const firstEntry = Array.isArray(rawData)
-        ? rawData[0]
-        : Array.isArray((rawData as Record<string, unknown>).items)
-          ? ((rawData as Record<string, unknown>).items as Array<Record<string, unknown>>)[0]
-          : rawData;
-      if (firstEntry && typeof firstEntry === 'object' && 'id' in firstEntry) {
-        matchedItem = normalizeEntityToItem(firstEntry) as Record<string, unknown>;
-      }
-    }
-
-    // 2. Fallback: search inventory for the asset ID string
-    if (!matchedItem) {
-      const searched = await searchHomeboxItems(baseUrl, token, mode, {
-        q: parsed.id,
-        pageSize: 15,
-      });
-      const normAsset = parsed.id.replace(/[^a-z0-9]/gi, '').toLowerCase();
-      matchedItem =
-        searched.find((it) => {
-          const a = String(it.assetId || '')
-            .replace(/[^a-z0-9]/gi, '')
-            .toLowerCase();
-          return a && a === normAsset;
-        }) ||
-        (searched.length === 1 ? searched[0] : null);
-    }
-
-    if (matchedItem) {
-      const loc = (matchedItem.location || matchedItem.parent) as
-        | { id?: string; name?: string }
-        | null
-        | undefined;
-      const locInfo = resolveLocationHierarchy(locations, loc?.id, loc?.name);
-      const itemName = String(matchedItem.name || 'Untitled Item');
-      const qty = typeof matchedItem.quantity === 'number' ? matchedItem.quantity : 1;
-      return {
-        qrMatch: {
-          kind: 'item',
-          id: String(matchedItem.id || ''),
-          name: itemName,
-          rawCode: cleanedRaw,
-        },
-        items: [matchedItem],
-        contextText: `[HOMEBOX_QR_RESOLVED] Exact Homebox asset QR code detected (${parsed.id}): "${itemName}" (item_id: ${String(matchedItem.id || '')}, quantity: ${qty}, stored in "${locInfo.fullPath}"). Treat this as an authoritative exact match.`,
-      };
-    }
-  }
-
-  return null;
 }
 
 async function fetchCandidateItemPhotoBase64(
@@ -5179,6 +5411,45 @@ async function createApp() {
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Unable to load inventory data for report.';
+      const status =
+        message.includes('required') ||
+        message.includes('Invalid') ||
+        message.includes('missing') ||
+        message.includes('not allowed')
+          ? 400
+          : 502;
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 3c. Live QR Code Resolution Endpoint (resolves current Homebox entity type regardless of QR URL path)
+  app.post('/api/qr/resolve', async (req: Request, res: Response) => {
+    try {
+      const { baseUrl, token } = await extractCredentials(req);
+      const body = (req.body || {}) as { rawCode?: unknown };
+      const rawCode = typeof body.rawCode === 'string' ? body.rawCode.trim() : '';
+      if (!rawCode) {
+        res.status(400).json({ error: 'rawCode is required.' });
+        return;
+      }
+
+      const mode = await detectHomeboxApiMode(baseUrl, token);
+      const resolved = await resolveLiveHomeboxEntityForQr(baseUrl, token, mode, rawCode);
+      if (!resolved) {
+        res.status(404).json({ error: `No Homebox item or location matched "${rawCode}".` });
+        return;
+      }
+
+      res.status(200).json({
+        kind: resolved.kind,
+        id: resolved.id,
+        name: resolved.name,
+        assetId: resolved.assetId,
+        entityTypeName: resolved.entityTypeName,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to resolve scanned Homebox code.';
       const status =
         message.includes('required') ||
         message.includes('Invalid') ||

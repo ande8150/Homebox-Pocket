@@ -422,49 +422,75 @@ export function extractAssetIdFromScannedCode(rawCode: string): string {
   return normalizeExtractedAssetId(trimmed);
 }
 
+export interface ScannedCodeResolution {
+  kind: 'item' | 'location';
+  id: string;
+  name?: string;
+  assetId?: string;
+  entityTypeName?: string;
+}
+
+export async function resolveScannedCode(
+  settings: HomeboxSettings,
+  rawCode: string
+): Promise<ScannedCodeResolution | null> {
+  const trimmed = rawCode.trim();
+  if (!trimmed) return null;
+
+  const res = await fetch('/api/qr/resolve', {
+    method: 'POST',
+    headers: buildHeaders(settings, true),
+    body: JSON.stringify({ rawCode: trimmed }),
+  });
+
+  if (res.status === 404) {
+    return null;
+  }
+
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      parsed &&
+      typeof parsed === 'object' &&
+      'error' in parsed &&
+      typeof (parsed as { error?: unknown }).error === 'string'
+        ? (parsed as { error: string }).error
+        : `Could not look up "${trimmed}" (HTTP ${res.status}).`;
+    throw new Error(errMsg);
+  }
+
+  if (parsed && typeof parsed === 'object' && 'id' in parsed) {
+    const obj = parsed as Partial<ScannedCodeResolution>;
+    if (typeof obj.id === 'string' && obj.id.trim()) {
+      return {
+        kind: obj.kind === 'location' ? 'location' : 'item',
+        id: obj.id.trim(),
+        name: typeof obj.name === 'string' ? obj.name : undefined,
+        assetId: typeof obj.assetId === 'string' ? obj.assetId : undefined,
+        entityTypeName:
+          typeof obj.entityTypeName === 'string' ? obj.entityTypeName : undefined,
+      };
+    }
+  }
+
+  return null;
+}
+
 export async function resolveScannedCodeToItemId(
   settings: HomeboxSettings,
   rawCode: string
 ): Promise<string | null> {
-  const trimmed = rawCode.trim();
-  if (!trimmed) return null;
-
-  const uuidMatch = trimmed.match(
-    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
-  );
-  if (uuidMatch) {
-    return uuidMatch[0];
-  }
-
-  const assetCode = extractAssetIdFromScannedCode(trimmed) || trimmed;
-
-  try {
-    const assetRes = await fetch(
-      `/api/homebox/assets/${encodeURIComponent(assetCode)}`,
-      {
-        method: 'GET',
-        headers: buildHeaders(settings, false),
-      }
-    );
-    if (assetRes.ok) {
-      const data = (await assetRes.json()) as {
-        id?: string;
-        items?: Array<{ id: string }>;
-      };
-      if (data.id) return data.id;
-      if (Array.isArray(data.items) && data.items[0]?.id) return data.items[0].id;
-    }
-  } catch {
-    // Fall back to search
-  }
-
-  const search = await getItems(settings, { q: assetCode, pageSize: 5 });
-  const exactAsset = search.items.find(
-    (it) => it.assetId?.toLowerCase() === assetCode.toLowerCase()
-  );
-  if (exactAsset) return exactAsset.id;
-  if (search.items[0]?.id) return search.items[0].id;
-  return null;
+  const resolved = await resolveScannedCode(settings, rawCode);
+  return resolved?.id || null;
 }
 
 export interface ItemUpdatePatch {

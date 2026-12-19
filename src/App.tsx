@@ -562,6 +562,8 @@ export default function App() {
         open={bulkCreateOpen}
         settings={settings}
         locations={locations}
+        locationTree={locationTree}
+        locationAncestorMap={locationAncestorMap}
         labelTree={labelTree}
         entityTypes={entityTypes}
         initialLocationId={bulkCreateLocation.id}
@@ -609,6 +611,8 @@ export default function App() {
         open={addModalOpen}
         settings={settings}
         locations={locations}
+        locationTree={locationTree}
+        locationAncestorMap={locationAncestorMap}
         labelTree={labelTree}
         entityTypes={entityTypes}
         defaultLocationId={addDefaultLocationId}
@@ -637,6 +641,9 @@ export default function App() {
         }}
         onLocationFound={(locationId) => {
           setScannerOpen(false);
+          if (!locationAncestorMap.has(locationId)) {
+            triggerRefresh();
+          }
           navigateToLocation(locationId);
         }}
       />

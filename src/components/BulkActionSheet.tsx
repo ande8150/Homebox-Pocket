@@ -25,6 +25,7 @@ import {
   flattenLabelTree,
   formatLocationPathLabel,
 } from '../lib/treeUtils';
+import { LocationPickerField } from './LocationPickerField';
 
 export type BulkActionMode = 'move' | 'add_label' | 'remove_label' | null;
 
@@ -74,17 +75,6 @@ export function BulkActionSheet({
     }
     return new Set<string>(selectedLocationIds);
   }, [locationTree, selectedLocationIds]);
-
-  const selectableLocations = useMemo(() => {
-    return locations
-      .filter((loc) => !blockedTargetIds.has(loc.id))
-      .map((loc) => ({
-        id: loc.id,
-        name: loc.name,
-        pathLabel: formatLocationPathLabel(loc.id, loc.name, locationAncestorMap),
-      }))
-      .sort((a, b) => a.pathLabel.localeCompare(b.pathLabel));
-  }, [locations, blockedTargetIds, locationAncestorMap]);
 
   useEffect(() => {
     if (!mode) return;
@@ -415,25 +405,25 @@ export function BulkActionSheet({
                 <label className="block text-xs font-medium text-[#9AA2B1] mb-2">
                   New Parent Location / Tote
                 </label>
-                <select
+                <LocationPickerField
                   value={targetLocationId}
-                  onChange={(e) => setTargetLocationId(e.target.value)}
+                  onChange={setTargetLocationId}
+                  settings={settings}
+                  locations={locations}
+                  locationTree={locationTree}
+                  locationAncestorMap={locationAncestorMap}
+                  blockedIds={blockedTargetIds}
                   disabled={running}
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#0B0D10] border border-white/[0.08] text-sm text-[#F3F5F8] focus:outline-none focus:border-amber-500/60"
-                >
-                  <option value="">
-                    {hasLocations && !hasItems
+                  emptyLabel={
+                    hasLocations && !hasItems
                       ? 'Top Level (No Parent)'
                       : hasLocations
                       ? 'Top Level / Unassigned (No Parent)'
-                      : 'Unassigned (No Parent)'}
-                  </option>
-                  {selectableLocations.map((loc) => (
-                    <option key={loc.id} value={loc.id}>
-                      {loc.pathLabel}
-                    </option>
-                  ))}
-                </select>
+                      : 'Unassigned (No Parent)'
+                  }
+                  pickerTitle="Select New Parent Location / Tote"
+                  surfaceClassName="bg-[#0B0D10]"
+                />
                 {hasLocations && (
                   <p className="mt-2 text-[11px] text-[#7D8596] leading-relaxed">
                     Choose <span className="text-[#CBD2DF] font-medium">Top Level (No Parent)</span> to move out of its current parent, or pick any other location. Selected locations and their sub-locations are hidden to prevent circular nesting.

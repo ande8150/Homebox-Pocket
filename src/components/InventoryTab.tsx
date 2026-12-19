@@ -51,6 +51,7 @@ import { ItemCard } from './ItemCard';
 import { BulkActionSheet } from './BulkActionSheet';
 import type { BulkActionMode } from './BulkActionSheet';
 import { RecentSearchesPopover } from './RecentSearchesPopover';
+import { LocationPickerField } from './LocationPickerField';
 import { useBackHandler } from '../hooks/useBackNavigation';
 
 type SortField = InventorySortField;
@@ -1264,18 +1265,16 @@ export function InventoryTab({
                 <label className="block text-xs font-medium text-[#9AA2B1] mb-1.5">
                   Location / Tote
                 </label>
-                <select
+                <LocationPickerField
                   value={selectedLocationId}
-                  onChange={(e) => setSelectedLocationId(e.target.value)}
-                  className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#0B0D10] border border-white/[0.08] text-sm text-[#F3F5F8] focus:outline-none focus:border-amber-500/60"
-                >
-                  <option value="">All Locations / Totes</option>
-                  {locations.map((loc) => (
-                    <option key={loc.id} value={loc.id}>
-                      {loc.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedLocationId}
+                  locations={locations}
+                  locationTree={locationTree}
+                  locationAncestorMap={locationAncestorMap}
+                  emptyLabel="All Locations / Totes"
+                  pickerTitle="Filter by Location / Tote"
+                  surfaceClassName="bg-[#0B0D10]"
+                />
               </div>
 
               {/* Tag Filter */}

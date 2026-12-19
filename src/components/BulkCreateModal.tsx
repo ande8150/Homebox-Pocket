@@ -27,6 +27,7 @@ import type {
   HomeboxLabel,
   HomeboxLabelTreeNode,
   HomeboxLocationSummary,
+  HomeboxLocationTreeNode,
   HomeboxSettings,
 } from '../types/homebox';
 import {
@@ -59,6 +60,7 @@ import {
 } from '../lib/offlineQueue';
 import { useBackHandler } from '../hooks/useBackNavigation';
 import { CameraCaptureModal } from './CameraCaptureModal';
+import { LocationPickerField } from './LocationPickerField';
 import { QRScannerModal } from './QRScannerModal';
 
 const MAX_BULK_PHOTOS = 30;
@@ -68,6 +70,8 @@ interface BulkCreateModalProps {
   open: boolean;
   settings: HomeboxSettings;
   locations: HomeboxLocationSummary[];
+  locationTree?: HomeboxLocationTreeNode[];
+  locationAncestorMap?: Map<string, HomeboxLocationTreeNode[]>;
   labelTree: HomeboxLabelTreeNode[];
   entityTypes: HomeboxEntityType[];
   initialLocationId: string;
@@ -137,6 +141,8 @@ export function BulkCreateModal({
   open,
   settings,
   locations,
+  locationTree = [],
+  locationAncestorMap,
   labelTree,
   entityTypes,
   initialLocationId,
@@ -1556,20 +1562,26 @@ export function BulkCreateModal({
                         <label className="block text-xs font-medium text-[#9AA2B1] mb-1.5">
                           {activeItemIsLocation ? 'Parent Location' : 'Location / Tote'}
                         </label>
-                        <select
+                        <LocationPickerField
                           value={activeItem.locationId}
-                          onChange={(e) => updateActiveItemField({ locationId: e.target.value })}
-                          className="w-full min-h-[48px] px-3 rounded-xl bg-[#14171D] border border-white/[0.08] text-sm text-[#F3F5F8] focus:outline-none focus:border-amber-500/60"
-                        >
-                          <option value="">
-                            {activeItemIsLocation ? 'Top-level (No Parent)' : 'Unassigned'}
-                          </option>
-                          {locations.map((loc) => (
-                            <option key={loc.id} value={loc.id}>
-                              {loc.name}
-                            </option>
-                          ))}
-                        </select>
+                          onChange={(nextLocId) =>
+                            updateActiveItemField({ locationId: nextLocId })
+                          }
+                          settings={settings}
+                          locations={locations}
+                          locationTree={locationTree}
+                          locationAncestorMap={locationAncestorMap}
+                          disabled={approving}
+                          emptyLabel={
+                            activeItemIsLocation ? 'Top-level (No Parent)' : 'Unassigned'
+                          }
+                          pickerTitle={
+                            activeItemIsLocation
+                              ? 'Select Parent Location'
+                              : 'Select Location / Tote'
+                          }
+                          surfaceClassName="bg-[#14171D]"
+                        />
                       </div>
 
                       <div>
